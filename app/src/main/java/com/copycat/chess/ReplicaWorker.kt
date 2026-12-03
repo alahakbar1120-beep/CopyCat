@@ -1,0 +1,90 @@
+package com.copycat.chess
+
+import android.content.Context
+import androidx.work.*
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.ensureActive
+import org.json.JSONObject
+import java.io.IOException
+import java.net.URL
+import java.net.HttpURLConnection
+
+private class HttpStatus(val code:Int):IOException("Chess.com HTTP $code")
+internal class ChessArchive {
+    private fun json(url:String):JSONObject{
+        require(url.startsWith("https://api.chess.com/pub/player/"))
+        val conn=URL(url).openConnection() as HttpURLConnection
+        conn.connectTimeout=15000;conn.readTimeout=30000
+        conn.setRequestProperty("User-Agent","CopyCat Android chess archive importer/0.3")
+        try{
+            if(conn.responseCode!=200)throw HttpStatus(conn.responseCode)
+            return JSONObject(conn.inputStream.bufferedReader().use{it.readText()})
+        }finally{conn.disconnect()}
+    }
+    suspend fun download(name:String,count:Int,progress:suspend(Int,String)->Unit):Pair<List<ArchiveGame>,String>{
+        require(name.matches(Regex("[A-Za-z0-9_-]{1,32}")))
+        val base="https://api.chess.com/pub/player/"+profileKey(name)
+        val avatar=json(base).optString("avatar")
+        val archives=json("$base/games/archives").getJSONArray("archives")
+        val months=(0 until archives.length()).map{archives.getString(it)}.sortedDescending()
+        val found=linkedMapOf<String,ArchiveGame>()
+        for((index,url) in months.withIndex()){
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            if(!url.matches(Regex(Regex.escape(base)+"/games/\\d{4}/\\d{2}")))continue
+            progress(found.size,"Downloading archive "+(index+1)+"/"+months.size)
+            val games=json(url).getJSONArray("games")
+            for(i in 0 until games.length()){
+                val g=games.getJSONObject(i)
+                val tc=controlSeconds(g.optString("time_control"))?:continue
+                if(g.optString("rules")!="chess")continue
+                val w=g.optJSONObject("white")?:continue;val b=g.optJSONObject("black")?:continue
+                val white=w.optString("username").equals(name,true)
+                if(!white&&!b.optString("username").equals(name,true))continue
+                val pgn=g.optString("pgn")
+                if(pgn.isBlank()||pgn.contains("[SetUp \"1\"]")||pgn.contains("[FEN "))continue
+                val id=g.optString("uuid").ifBlank{g.optString("url")}
+                if(id.isBlank())continue
+                found[id]=ArchiveGame(id,pgn,tc,g.optLong("end_time"),white,(if(white)w else b).optInt("rating"))
+            }
+            if(found.size>=count)break
+        }
+        return found.values.sortedByDescending{it.end}.take(count) to avatar
+    }
+}
+internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
+    override suspend fun doWork():Result=withContext(Dispatchers.IO){
+        val name=inputData.getString("name")?:return@withContext Result.failure()
+        val count=inputData.getInt("count",100).coerceIn(20,500)
+        try{
+            val start=System.currentTimeMillis()
+            val (games,avatar)=ChessArchive().download(name,count){n,msg->setProgress(workDataOf("stage" to msg,"done" to n,"total" to count))}
+            if(games.isEmpty())return@withContext Result.failure(workDataOf("error" to "No matching standard chess games"))
+            val buckets=supportedControls.associateWith{StyleBucket(it)}
+            val newest=games.maxOf{it.end}
+            for((i,g) in games.withIndex()){
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                buckets.getValue(g.seconds).observe(g,newest)
+                if(i%5==0||i==games.lastIndex)setProgress(workDataOf("stage" to "Analyzing moves","done" to i+1,"total" to games.size))
+            }
+            val style=ReplicaStyle(name,buckets,avatar)
+            if(style.count==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
+            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            ReplicaStyle.save(applicationContext,style)
+            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start))
+        }catch(e:kotlinx.coroutines.CancellationException){throw e}
+        catch(e:HttpStatus){if((e.code==429||e.code>=500)&&runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"HTTP error")))}
+        catch(e:IOException){if(runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"Network error")))}
+        catch(e:Exception){Result.failure(workDataOf("error" to (e.message?:"Analysis error")))}
+    }
+    companion object{
+        fun workName(name:String)="replica-"+profileKey(name)
+        fun enqueue(context:Context,name:String,count:Int){
+            val request=OneTimeWorkRequestBuilder<ReplicaWorker>().setInputData(workDataOf("name" to name,"count" to count))
+                .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,java.util.concurrent.TimeUnit.SECONDS).build()
+            WorkManager.getInstance(context).enqueueUniqueWork(workName(name),ExistingWorkPolicy.KEEP,request)
+        }
+        fun cancel(context:Context,name:String){WorkManager.getInstance(context).cancelUniqueWork(workName(name))}
+    }
+}
