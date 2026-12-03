@@ -50,4 +50,24 @@ class MatchTest {
         assertTrue(m.pgn().contains("[TimeControl \"60\"]"))
         assertTrue(m.pgn().endsWith("0-1"))
     }
+    @Test fun queuedPremoveChargesOnlyMinimumTotal(){
+        var now=0L
+        val m=game(Side.BLACK){now}
+        m.request(Square.E7,Square.E5,false)
+        m.botMove(0,policy=mapOf(com.github.bhlangonijr.chesslib.move.Move(Square.E2,Square.E4) to 1.0))
+        now=16L
+        m.executePremove()
+        assertEquals(Piece.BLACK_PAWN,m.position[Square.E5])
+        assertEquals(59900L,m.time(Side.BLACK))
+        assertTrue(m.pgn().contains("[%clk 0:00:59.900]"))
+    }
+    @Test fun illegalPremoveCancelsQueue(){
+        val m=game(Side.BLACK)
+        m.request(Square.E7,Square.D6,false)
+        m.botMove(0,policy=mapOf(com.github.bhlangonijr.chesslib.move.Move(Square.E2,Square.E4) to 1.0))
+        m.executePremove()
+        assertTrue(m.queued.isEmpty())
+        assertEquals(Side.BLACK,m.turn)
+        assertEquals(Piece.BLACK_PAWN,m.position[Square.E7])
+    }
 }
