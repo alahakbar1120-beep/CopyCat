@@ -50,6 +50,12 @@ jobs:
           echo "cc3b3b74466b6d85cdc0f8cfdad4111c6a44bd0698f4eab96fea7b359a54d3d4  $ENGINE" | sha256sum -c -
           cp "$ENGINE" app/src/main/jniLibs/arm64-v8a/libstockfish.so
           chmod 755 app/src/main/jniLibs/arm64-v8a/libstockfish.so
+      - name: Prepare chess artwork
+        continue-on-error: true
+        run: |
+          python3 -m venv "$RUNNER_TEMP/artwork-env"
+          "$RUNNER_TEMP/artwork-env/bin/pip" install cairosvg==2.7.1
+          "$RUNNER_TEMP/artwork-env/bin/python" tools/fetch_pieces.py
       - name: Build and test
         run: gradle :app:testDebugUnitTest :app:assembleDebug --stacktrace
       - uses: actions/upload-artifact@v4
