@@ -131,7 +131,24 @@ private class Store(context: Context) {
     var avatar by remember { mutableStateOf(store.avatar) }
     var sound by remember { mutableStateOf(store.sound) }
     var history by remember { mutableStateOf(store.history()) }
+    var styles by remember { mutableStateOf<Map<String,ReplicaStyle>>(emptyMap()) }
+    var jobs by remember { mutableStateOf<Map<String,androidx.work.WorkInfo>>(emptyMap()) }
+    LaunchedEffect(replicas) {
+        while(true) {
+            val data=withContext(Dispatchers.IO){
+                val wm=androidx.work.WorkManager.getInstance(context)
+                val s=replicas.mapNotNull{r->ReplicaStyle.read(context,r.name)?.let{r.name to it}}.toMap()
+                val j=replicas.mapNotNull{r->wm.getWorkInfosForUniqueWork(ReplicaWorker.workName(r.name)).get().lastOrNull()?.let{r.name to it}}.toMap()
+                s to j
+            }
+            styles=data.first;jobs=data.second;kotlinx.coroutines.delay(1000)
+        }
+    }
     val active=replicas.find { it.name==selected }
+    val activeStyle=styles[selected]
+    val activeBucket=activeStyle?.buckets?.get(controls[control].seconds)
+    val job=jobs[selected]
+    val busy=job?.state?.isFinished==false
     fun replace(list: List<Replica>) { replicas=list; store.save(list) }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if(uri!=null) {
@@ -144,7 +161,7 @@ private class Store(context: Context) {
     }
     Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
         AnimatedContent(targetState=game,transitionSpec={ (fadeIn(tween(180))+slideInHorizontally(tween(220)){it/12}) togetherWith (fadeOut(tween(120))+slideOutHorizontally(tween(180)){-it/12}) },label="game route") { playing ->
-            if(playing && active!=null) BoardGame(active.name,controls[control].seconds,controls[control].label,side,player.trim().ifBlank{"Player"},elo,avatar,sound,{ n,u,s -> Avatar(n,u,s) },{ pgn -> store.saveGame(pgn);history=store.history() }){game=false}
+            if(playing && active!=null) BoardGame(active.name,controls[control].seconds,controls[control].label,side,player.trim().ifBlank{"Player"},elo,avatar,sound,activeBucket,{ n,u,s -> Avatar(n,u,s) },{ pgn -> store.saveGame(pgn);history=store.history() }){game=false}
             else Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(top=20.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -170,7 +187,7 @@ private class Store(context: Context) {
                                     Avatar(replica.name,"",52)
                                     Column(Modifier.weight(1f)) {
                                         Text(replica.name,fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
-                                        Text("Not analyzed · ${replica.requestedGames} requested",color=Muted,fontSize=13.sp)
+                                        Text(styles[replica.name]?.let{"${it.count} analyzed games"} ?: if(jobs[replica.name]?.state?.isFinished==false)"Analyzing…" else "Not analyzed · ${replica.requestedGames} requested",color=Muted,fontSize=13.sp)
                                     }
                                     Icon(Icons.Rounded.ChevronRight,"Open profile",tint=Muted)
                                 }
@@ -234,31 +251,42 @@ private class Store(context: Context) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=30.dp,topEnd=30.dp)).background(Surface).heightIn(max=650.dp).verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
                 Box(Modifier.align(Alignment.CenterHorizontally).size(38.dp,4.dp).clip(CircleShape).background(Muted.copy(alpha=.4f)))
                 when(modal) {
-                    "add" -> AddReplica(replicas) { name,count -> replace(replicas+Replica(name,count));modal="" }
+                    "add" -> AddReplica(replicas) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
                     "replica" -> if(active!=null) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                            Avatar(active.name,"",58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text("Elo not estimated",color=Muted)}
+                            Avatar(active.name,"",58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.rating?.let{"Recent Chess.com rating: $it"} ?: "No rating data",color=Muted)}
                             IconButton(onClick={modal=""}){Icon(Icons.Rounded.Close,"Close")}
                         }
                         Text("Time control",fontWeight=FontWeight.SemiBold)
                         Controls(control){control=it}
                         Text("Your color",fontWeight=FontWeight.SemiBold)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("White","Random","Black").forEach { s->FilterChip(selected=side==s,onClick={side=s},label={Text(s)},modifier=Modifier.weight(1f)) }}
-                        Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Play practice game",fontWeight=FontWeight.Bold,fontSize=17.sp)}
-                        Text("Practice opponent only. Replica analysis arrives in iteration 3.",color=Muted,fontSize=12.sp)
+                        if(busy){
+                            val done=job?.progress?.getInt("done",0)?:0
+                            val total=(job?.progress?.getInt("total",active.requestedGames)?:active.requestedGames).coerceAtLeast(1)
+                            LinearProgressIndicator(progress={ (done.toFloat()/total).coerceIn(0f,1f) },modifier=Modifier.fillMaxWidth())
+                            Text((job?.progress?.getString("stage")?:"Queued")+" · $done/$total",color=Muted)
+                            TextButton(onClick={ReplicaWorker.cancel(context,active.name)}){Text("Cancel analysis")}
+                        }else{
+                            if(job?.state==androidx.work.WorkInfo.State.FAILED)Text(job.outputData.getString("error")?:"Analysis failed",color=Danger)
+                            OutlinedButton(onClick={ReplicaWorker.enqueue(context,active.name,active.requestedGames)},modifier=Modifier.fillMaxWidth()){Text(if(activeStyle==null)"Analyze games" else "Refresh analysis")}
+                        }
+                        activeStyle?.let{Text("${activeBucket?.games?:0} games for ${controls[control].label} · ${activeBucket?.times?.values?.sumOf{v->v.size}?:0} clock samples",color=Muted,fontSize=13.sp)}
+                        Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text(if((activeBucket?.games?:0)>0)"Play style preview" else "Play practice game",fontWeight=FontWeight.Bold,fontSize=17.sp)}
+                        Text("Statistical profile preview. Maia and skill calibration pending.",color=Muted,fontSize=12.sp)
                         TextButton(onClick={modal="delete"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Rounded.Delete,null,tint=Danger);Spacer(Modifier.width(8.dp));Text("Delete profile",color=Danger)}
                     }
                     "delete" -> {
                         Text("Delete replica?",fontSize=24.sp,fontWeight=FontWeight.Bold)
                         Text("Remove $selected and its local profile. This cannot be undone.",color=Muted)
-                        Button(onClick={replace(replicas.filterNot{it.name==selected});selected="";modal=""},colors=ButtonDefaults.buttonColors(containerColor=Danger,contentColor=Bg),modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Delete")}
+                        Button(onClick={ReplicaWorker.cancel(context,selected);ReplicaStyle.file(context,selected).delete();replace(replicas.filterNot{it.name==selected});selected="";modal=""},colors=ButtonDefaults.buttonColors(containerColor=Danger,contentColor=Bg),modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Delete")}
                         OutlinedButton(onClick={modal="replica"},modifier=Modifier.fillMaxWidth().height(52.dp),shape=Corners){Text("Cancel")}
                     }
                     "settings" -> {
                         Text("Settings",fontSize=25.sp,fontWeight=FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Move sounds");Text("Move, capture, castle and check",color=Muted,fontSize=12.sp)};Switch(checked=sound,onCheckedChange={sound=it;store.sound=it})}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.2.0 · Practice mode",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.3.0 · Style preview",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
@@ -281,7 +309,7 @@ private class Store(context: Context) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Games to analyze",modifier=Modifier.weight(1f));Text(count.toString(),color=Lime,fontSize=28.sp,fontWeight=FontWeight.Bold)}
     Slider(value=count.toFloat(),onValueChange={count=(kotlin.math.round(it/10).toInt()*10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("20",color=Muted);Text("500",color=Muted)}
-    Text("Analysis time and similarity: available after benchmarking.",color=Muted,fontSize=13.sp)
+    Text("Analysis time varies by archive size. Similarity is not yet measured.",color=Muted,fontSize=13.sp)
     Button(onClick={onAdd(normalized,count)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
 }
 
