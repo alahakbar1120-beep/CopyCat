@@ -36,6 +36,8 @@ internal fun potential(piece:Piece,from:Square,to:Square):Boolean {
 internal class Match(val seconds:Int,val human:Side,val whiteName:String,val blackName:String,
                      val whiteElo:Int?,val blackElo:Int?, private val now:()->Long={SystemClock.elapsedRealtime()}) {
     private val board=Board()
+    private val history=mutableListOf(board.fen)
+    fun engineHistory():List<String> = history.takeLast(8)
     private val moves=MoveList()
     private val clocks=mutableMapOf(Side.WHITE to seconds*1000L,Side.BLACK to seconds*1000L)
     private var started=now()
@@ -123,9 +125,10 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         }else if(queued.size<12){queued=queued+m}
     }
     fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
-    fun botMove(expectedRevision:Int,style:StyleBucket?=null){
+    fun botMove(expectedRevision:Int,style:StyleBucket?=null,policy:Map<Move,Double>?=null){
         if(finished||myTurn||revision!=expectedRevision)return
-        if(style!=null&&style.games>0){style.choose(board,legal,moves.size)?.let{play(it,false);return}}
+        if(style!=null&&style.games>0){style.choose(board,legal,moves.size,policy)?.let{play(it,false);return}}
+        if(policy!=null){weightedMove(policy.filterKeys{it in legal})?.let{play(it,false);return}}
         // Temporary legal-move opponent.
         val captures=legal.filter{position[it.to]!=Piece.NONE}
         val pool=if(captures.isNotEmpty()&&Random.nextFloat()<.6f)captures else legal
@@ -156,6 +159,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         }
         val left=time(turn)
         if(!board.doMove(move))return
+        history.add(board.fen)
         clocks[turn]=left;moves.add(move);turn=board.sideToMove;started=now()
         position=snapshot();legal=board.legalMoves().toList()
         checkSquare=if(board.isKingAttacked)position.entries.firstOrNull{it.value==Piece.valueOf(turn.name+"_KING")}?.key else null
