@@ -39,6 +39,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
     private val history=mutableListOf(board.fen)
     fun engineHistory():List<String> = history.takeLast(8)
     private val moves=MoveList()
+    private val moveClocks=mutableListOf<Long>()
     private var botPlan:Pair<Int,Move>?=null
     private fun material(p:Piece)=when(p.kind()){ "PAWN"->1;"KNIGHT","BISHOP"->3;"ROOK"->5;"QUEEN"->9;else->0 }
     private val clocks=mutableMapOf(Side.WHITE to seconds*1000L,Side.BLACK to seconds*1000L)
@@ -123,6 +124,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
     private fun submit(m:Planned,dragged:Boolean) {
         selected=null
         if(myTurn){
+            queued=emptyList()
             legal.find{it.from==m.from&&it.to==m.to&&it.promotion==m.promotion}?.let{play(it,dragged)}
         }else if(queued.size<12){queued=queued+m}
     }
@@ -148,8 +150,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         val plan=botPlan;botPlan=null
         if(finished||myTurn||revision!=expected||plan?.first!=expected)return false
         val move=legal.find{it==plan.second}?:return false
-        if(time(turn)<=100){clocks[turn]=0;tick();return true}
-        clocks[turn]=clocks.getValue(turn)-100
+        if(!chargePremove())return true
         play(move,false)
         return true
     }
@@ -170,9 +171,16 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         if(move==null){clear();return}
         queued=queued.drop(1)
         // Minimum premove charge; clock is monotonic and independent of animation.
-        if(time(turn)<=100L){clocks[turn]=0;tick();return}
-        clocks[turn]=clocks.getValue(turn)-100
+        if(!chargePremove())return
         play(move,false)
+    }
+    private fun chargePremove():Boolean {
+        // Charge at least 100 ms in total, rather than charging both 100 ms and the full elapsed time.
+        val elapsed=(now()-started).coerceAtLeast(0L)
+        val extra=(100L-elapsed).coerceAtLeast(0L)
+        if(time(turn)<=extra){clocks[turn]=0L;tick();return false}
+        clocks[turn]=clocks.getValue(turn)-extra
+        return true
     }
     private fun play(move:Move,dragged:Boolean) {
         if(finished)return
@@ -189,7 +197,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         val left=time(turn)
         if(!board.doMove(move))return
         history.add(board.fen)
-        clocks[turn]=left;moves.add(move);turn=board.sideToMove;started=now()
+        clocks[turn]=left;moves.add(move);moveClocks.add(left);turn=board.sideToMove;started=now()
         position=snapshot();legal=board.legalMoves().toList()
         checkSquare=if(board.isKingAttacked)position.entries.firstOrNull{it.value==Piece.valueOf(turn.name+"_KING")}?.key else null
         revision++
@@ -203,6 +211,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         val tags=linkedMapOf("Event" to "CopyCat offline","Site" to "CopyCat","Date" to java.text.SimpleDateFormat("yyyy.MM.dd",java.util.Locale.US).format(java.util.Date()),"Round" to "1","White" to whiteName,"Black" to blackName,"Result" to result,"TimeControl" to seconds.toString())
         whiteElo?.let{tags["WhiteElo"]=it.toString()};blackElo?.let{tags["BlackElo"]=it.toString()}
         val san=moves.toSanArray()
-        return tags.entries.joinToString("\n"){(k,v)->"[$k \"${clean(v)}\"]"}+"\n\n"+san.mapIndexed{i,s->if(i%2==0)"${i/2+1}. $s" else s}.joinToString(" ")+" "+result
+        fun clockTag(ms:Long)=String.format(java.util.Locale.US,"%d:%02d:%02d.%03d",ms/3600000,(ms/60000)%60,(ms/1000)%60,ms%1000)
+        return tags.entries.joinToString("\n"){(k,v)->"[$k \"${clean(v)}\"]"}+"\n\n"+san.mapIndexed{i,s->(if(i%2==0)"${i/2+1}. $s" else s)+" {[%clk "+clockTag(moveClocks[i])+"]}"}.joinToString(" ")+" "+result
     }
 }
