@@ -10,6 +10,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.nio.FloatBuffer
 import java.nio.LongBuffer
+import java.nio.IntBuffer
 import java.security.MessageDigest
 import kotlin.math.exp
 
@@ -18,8 +19,18 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
     private val env=OrtEnvironment.getEnvironment()
     private val shape=(session.inputInfo.getValue("tokens").info as TensorInfo).shape
     private val channels=shape.last().toInt()
-    init{require(shape.size==3&&shape[1]==64L&&channels in listOf(96,97,100)){"Unsupported Maia token tensor"}}
-    @Synchronized fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int):Map<Move,Double>{
+    init{require(shape.size==3&&shape[1]==64L&&channels==97){"Unsupported Maia token tensor"}}
+    private fun ratingTensor(name:String,rating:Int):OnnxTensor {
+        val info=session.inputInfo.getValue(name).info as TensorInfo
+        val v=rating.coerceIn(600,2600)
+        return when(info.type){
+            OnnxJavaType.FLOAT->OnnxTensor.createTensor(env,FloatBuffer.wrap(floatArrayOf(v.toFloat())),longArrayOf(1))
+            OnnxJavaType.INT64->OnnxTensor.createTensor(env,LongBuffer.wrap(longArrayOf(v.toLong())),longArrayOf(1))
+            OnnxJavaType.INT32->OnnxTensor.createTensor(env,IntBuffer.wrap(intArrayOf(v)),longArrayOf(1))
+            else->error("Unsupported Maia rating input "+info.type)
+        }
+    }
+    private fun rawPolicy(history:List<String>,self:Int,opponent:Int):FloatArray{
         require(history.isNotEmpty())
         val data=FloatArray(64*channels)
         val actual=history.takeLast(8)
@@ -37,23 +48,46 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
                 data[sq*channels+h*12+enemy+kind]=1f
             }
         }
-        val side=if(history.last().split(' ')[1]=="b")Side.BLACK else Side.WHITE
         OnnxTensor.createTensor(env,FloatBuffer.wrap(data),longArrayOf(1,64,channels.toLong())).use{tokens->
-            OnnxTensor.createTensor(env,LongBuffer.wrap(longArrayOf(self.coerceIn(600,2600).toLong())),longArrayOf(1)).use{rating->
-                OnnxTensor.createTensor(env,LongBuffer.wrap(longArrayOf(opponent.coerceIn(600,2600).toLong())),longArrayOf(1)).use{opp->
+            ratingTensor("self_elo",self).use{rating->
+                ratingTensor("opponent_elo",opponent).use{opp->
                     session.run(mapOf("tokens" to tokens,"self_elo" to rating,"opponent_elo" to opp)).use{res->
                         val logits=(res.get("move_logits").get().value as Array<*>).first() as FloatArray
                         require(logits.size==4352)
-                        val scores=legal.associateWith{m->logits[index(m,side)].toDouble()}
-                        val max=scores.values.maxOrNull()?:return emptyMap()
-                        require(max.isFinite())
-                        val weights=scores.mapValues{exp(it.value-max)}
-                        val sum=weights.values.sum()
-                        return weights.mapValues{it.value/sum}
+                        return logits.copyOf()
                     }
                 }
             }
         }
+    }
+    @Synchronized fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int):Map<Move,Double>{
+        val logits=rawPolicy(history,self,opponent)
+        val side=if(history.last().split(' ')[1]=="b")Side.BLACK else Side.WHITE
+        val scores=legal.associateWith{m->logits[index(m,side)].toDouble()}
+        val max=scores.values.maxOrNull()?:return emptyMap()
+        require(max.isFinite())
+        val weights=scores.mapValues{exp(it.value-max)}
+        val sum=weights.values.sum()
+        require(sum>0&&sum.isFinite())
+        return weights.mapValues{it.value/sum}
+    }
+    // Reference: Mobile Maia browser fixtures for the pinned historical 5M model.
+    // A mismatched encoder or model is never treated as a valid Maia opponent.
+    fun verifyReference(){
+        val fens=listOf(
+            "r3rk2/1p1n1ppQ/p3p3/4q1N1/7P/8/PP3PP1/3R2K1 b - h3 0 22",
+            "r3rk2/1p3ppQ/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 w - - 1 23",
+            "r3rk1Q/1p3pp1/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 b - - 2 23",
+            "r3rknQ/1p3pp1/p3p3/4q1N1/7P/8/PP3PP1/3R2K1 w - - 3 24",
+            "r3rknQ/1p1R1pp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 b - - 4 24",
+            "r4knQ/1p1Rrpp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 w - - 5 25",
+            "r4knQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 b - - 6 25",
+            "r3k1nQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 w - - 7 26"
+        )
+        val indices=intArrayOf(0,2176,4216,4351)
+        val expected=floatArrayOf(7.081994f,9.184613f,22.340746f,9.428119f)
+        val actual=rawPolicy(fens,1600,1600)
+        require(indices.indices.all{kotlin.math.abs(actual[indices[it]]-expected[it])<.002f}){"Maia reference mismatch"}
     }
     @Synchronized override fun close(){session.close()}
     companion object{
@@ -86,7 +120,7 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
             require(f.exists()){"Maia model has not been downloaded"}
             val env=OrtEnvironment.getEnvironment()
             val session=OrtSession.SessionOptions().use{options->options.setIntraOpNumThreads(1);options.setInterOpNumThreads(1);env.createSession(f.absolutePath,options)}
-            return try{MaiaEngine(session)}catch(e:Exception){session.close();throw e}
+            return try{MaiaEngine(session).also{it.verifyReference()}}catch(e:Exception){session.close();throw e}
         }
         fun index(m:Move,side:Side):Int{
             val f=if(side==Side.BLACK)m.from.ordinal xor 56 else m.from.ordinal
