@@ -78,7 +78,7 @@ private class BoardAudio(context:Context){
     fun release(){pool.release()}
 }
 
-@Composable internal fun BoardGame(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,
+@Composable internal fun BoardGame(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
@@ -95,7 +95,7 @@ private class BoardAudio(context:Context){
     LaunchedEffect(match.revision,finished){
         if(!finished){
             val expected=match.revision
-            if(!match.myTurn){delay(when(seconds){60->400L;180->850L;300->1200L;else->1800L});match.botMove(expected)}
+            if(!match.myTurn){delay(match.botDelay(style));match.botMove(expected,style)}
             else if(match.queued.isNotEmpty()){delay(16);match.executePremove()}
         }
     }
@@ -110,9 +110,9 @@ private class BoardAudio(context:Context){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={if(finished)onBack() else leave=true}){Icon(Icons.Rounded.ArrowBack,"Back")}
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
-                Text("Practice bot",fontSize=12.sp,color=Color.Gray)
+                Text(if((style?.games?:0)>0)"Style preview" else "Practice bot",fontSize=12.sp,color=Color.Gray)
             }
-            ClockRow("$opponent (—)","",match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
+            ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")","",match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
             if(!landscape)BoardCanvas(match,Modifier.size(boardSize))
             ClockRow("$player ($elo)",avatar,match.time(human,clockTick),match.turn==human&&!finished,avatarView)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
