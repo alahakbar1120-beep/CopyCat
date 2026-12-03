@@ -37,6 +37,10 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.layout.onSizeChanged
 import com.github.bhlangonijr.chesslib.*
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.awaitCancellation
 import kotlin.math.*
 import kotlin.random.Random
 import java.io.File
@@ -81,6 +85,28 @@ private class BoardAudio(context:Context){
 @Composable internal fun BoardGame(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
+    val frozenStyle=remember{style}
+    var ready by remember{mutableStateOf(false)}
+    var engine by remember{mutableStateOf<MaiaEngine?>(null)}
+    LaunchedEffect(Unit){
+        var opened:MaiaEngine?=null
+        try{
+            if(MaiaEngine.file(context).exists()){
+                opened=withContext(Dispatchers.IO){runCatching{MaiaEngine.open(context)}.getOrNull()}
+            }
+            engine=opened;ready=true
+            awaitCancellation()
+        }finally{withContext(NonCancellable+Dispatchers.IO){opened?.close()}}
+    }
+    if(!ready){
+        Box(Modifier.fillMaxSize().background(dark),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=green);Spacer(Modifier.height(16.dp));Text("Preparing opponent")}}
+        androidx.activity.compose.BackHandler{onBack()}
+    }else BoardGameContent(opponent,seconds,control,side,player,elo,avatar,sound,frozenStyle,engine,avatarView,onFinished,onBack)
+}
+
+@Composable private fun BoardGameContent(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,engine:MaiaEngine?,
+                                  avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
+    val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
     val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else null,if(human==Side.BLACK)elo else null)}
     val audio=remember {BoardAudio(context.applicationContext)}
@@ -89,13 +115,26 @@ private class BoardAudio(context:Context){
     var leave by remember {mutableStateOf(false)}
     var resign by remember {mutableStateOf(false)}
     val finished=match.finished
+    var inferenceFailed by remember{mutableStateOf(false)}
     LaunchedEffect(finished){
         while(!match.finished){clockTick=android.os.SystemClock.elapsedRealtime();match.tick();delay(50)}
     }
     LaunchedEffect(match.revision,finished){
         if(!finished){
             val expected=match.revision
-            if(!match.myTurn){delay(match.botDelay(style));match.botMove(expected,style)}
+            if(!match.myTurn){
+                val start=android.os.SystemClock.elapsedRealtime()
+                val target=match.botDelay(style)
+                val history=match.engineHistory()
+                val legal=match.legal.toList()
+                val policy=if(engine!=null&&!inferenceFailed)try{
+                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo)}
+                }catch(e:kotlinx.coroutines.CancellationException){throw e}
+                catch(e:Exception){inferenceFailed=true;null}
+                else null
+                delay((target-(android.os.SystemClock.elapsedRealtime()-start)).coerceAtLeast(0))
+                match.botMove(expected,style,policy)
+            }
             else if(match.queued.isNotEmpty()){delay(16);match.executePremove()}
         }
     }
@@ -110,7 +149,7 @@ private class BoardAudio(context:Context){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={if(finished)onBack() else leave=true}){Icon(Icons.Rounded.ArrowBack,"Back")}
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
-                Text(if((style?.games?:0)>0)"Style preview" else "Practice bot",fontSize=12.sp,color=Color.Gray)
+                Text(if(engine!=null&&!inferenceFailed)"Maia preview" else if((style?.games?:0)>0)"Statistical fallback" else "Practice bot",fontSize=12.sp,color=Color.Gray)
             }
             ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")","",match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
             if(!landscape)BoardCanvas(match,Modifier.size(boardSize))
