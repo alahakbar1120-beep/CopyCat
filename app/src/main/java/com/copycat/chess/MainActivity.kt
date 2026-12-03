@@ -273,7 +273,15 @@ private class Store(context: Context) {
                         }
                         activeStyle?.let{Text("${activeBucket?.games?:0} games for ${controls[control].label} · ${activeBucket?.times?.values?.sumOf{v->v.size}?:0} clock samples",color=Muted,fontSize=13.sp)}
                         Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text(if((activeBucket?.games?:0)>0)"Play style preview" else "Play practice game",fontWeight=FontWeight.Bold,fontSize=17.sp)}
-                        Text("Statistical profile preview. Maia and skill calibration pending.",color=Muted,fontSize=12.sp)
+                        if((activeBucket?.tested?:0)>0){
+                            val b=activeBucket!!
+                            Text("Held-out move prediction: "+(100*b.hits/b.tested)+"% · Maia "+(100*b.baselineHits/b.tested)+"% · "+b.tested+" positions",color=Muted,fontSize=12.sp)
+                        }
+                        if((activeBucket?.losses?.values?.sumOf{it.size}?:0)>0){
+                            val losses=activeBucket!!.losses.values.flatten()
+                            Text("Stockfish error samples: "+losses.size+" · mean "+losses.average().toInt()+" cp",color=Muted,fontSize=12.sp)
+                        }
+                        Text("Rating is historical, not calibrated playing strength. Similarity depends on available games.",color=Muted,fontSize=12.sp)
                         TextButton(onClick={modal="delete"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Rounded.Delete,null,tint=Danger);Spacer(Modifier.width(8.dp));Text("Delete profile",color=Danger)}
                     }
                     "delete" -> {
@@ -286,7 +294,7 @@ private class Store(context: Context) {
                         Text("Settings",fontSize=25.sp,fontWeight=FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Move sounds");Text("Move, capture, castle and check",color=Muted,fontSize=12.sp)};Switch(checked=sound,onCheckedChange={sound=it;store.sound=it})}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.3.0 · Style preview",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.4.0 · Replica preview",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
