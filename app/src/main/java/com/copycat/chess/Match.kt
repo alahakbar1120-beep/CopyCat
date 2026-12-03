@@ -122,9 +122,11 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
             legal.find{it.from==m.from&&it.to==m.to&&it.promotion==m.promotion}?.let{play(it,dragged)}
         }else if(queued.size<12){queued=queued+m}
     }
-    fun botMove(expectedRevision:Int){
+    fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
+    fun botMove(expectedRevision:Int,style:StyleBucket?=null){
         if(finished||myTurn||revision!=expectedRevision)return
-        // Temporary legal-move opponent. Replaced by Maia in iteration 3.
+        if(style!=null&&style.games>0){style.choose(board,legal,moves.size)?.let{play(it,false);return}}
+        // Temporary legal-move opponent.
         val captures=legal.filter{position[it.to]!=Piece.NONE}
         val pool=if(captures.isNotEmpty()&&Random.nextFloat()<.6f)captures else legal
         pool.randomOrNull()?.let{play(it,false)}
