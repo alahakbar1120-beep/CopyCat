@@ -4,6 +4,9 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Paint
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.AudioAttributes
 import android.media.SoundPool
@@ -52,6 +55,8 @@ private val dark=Color(0xFF151515)
 private val panel=Color(0xFF252622)
 private val pale=Color(0xFFF0D9B5)
 private val brown=Color(0xFFB58863)
+internal val pieceSets=listOf("chessnut","cburnett")
+internal val boardThemes=listOf("Classic","Icy Sea","Olive")
 private val glyphs=mapOf("KING" to "♚","QUEEN" to "♛","ROOK" to "♜","BISHOP" to "♝","KNIGHT" to "♞","PAWN" to "♟")
 
 // Original short percussive PCM effects. No network or unlicensed audio needed.
@@ -82,7 +87,7 @@ private class BoardAudio(context:Context){
     fun release(){pool.release()}
 }
 
-@Composable internal fun BoardGame(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,
+@Composable internal fun BoardGame(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,opponentAvatar:String,pieceSet:String,boardTheme:String,
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val frozenStyle=remember{style}
@@ -101,10 +106,10 @@ private class BoardAudio(context:Context){
     if(!ready){
         Box(Modifier.fillMaxSize().background(dark),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=green);Spacer(Modifier.height(16.dp));Text("Preparing opponent")}}
         androidx.activity.compose.BackHandler{onBack()}
-    }else BoardGameContent(opponent,seconds,control,side,player,elo,avatar,sound,frozenStyle,engine,avatarView,onFinished,onBack)
+    }else BoardGameContent(opponent,seconds,control,side,player,elo,avatar,sound,frozenStyle,engine,opponentAvatar,pieceSet,boardTheme,avatarView,onFinished,onBack)
 }
 
-@Composable private fun BoardGameContent(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,engine:MaiaEngine?,
+@Composable private fun BoardGameContent(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,engine:MaiaEngine?,opponentAvatar:String,pieceSet:String,boardTheme:String,
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
@@ -129,7 +134,7 @@ private class BoardAudio(context:Context){
                 val history=match.engineHistory()
                 val legal=match.legal.toList()
                 val policy=if(engine!=null&&!inferenceFailed)try{
-                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo)}
+                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo,target/1000.0)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){inferenceFailed=true;null}
                 else null
@@ -153,8 +158,8 @@ private class BoardAudio(context:Context){
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
                 Text(if(engine!=null&&!inferenceFailed)"Maia preview" else if((style?.games?:0)>0)"Statistical fallback" else "Practice bot",fontSize=12.sp,color=Color.Gray)
             }
-            ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")","",match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
-            if(!landscape)BoardCanvas(match,Modifier.size(boardSize))
+            ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
+            if(!landscape)BoardCanvas(match,Modifier.size(boardSize),pieceSet,boardTheme)
             ClockRow("$player ($elo)",avatar,match.time(human,clockTick),match.turn==human&&!finished,avatarView)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
                 if(finished)Text(match.reason+" · "+match.result,color=green,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f))
@@ -165,7 +170,7 @@ private class BoardAudio(context:Context){
             }
         }
         if(landscape)Row(Modifier.fillMaxSize(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-            BoardCanvas(match,Modifier.size(boardSize))
+            BoardCanvas(match,Modifier.size(boardSize),pieceSet,boardTheme)
             Column(Modifier.weight(1f),verticalArrangement=Arrangement.spacedBy(10.dp)){content()}
         }else Column(Modifier.fillMaxSize(),verticalArrangement=Arrangement.Center,horizontalAlignment=Alignment.CenterHorizontally){content()}
     }
@@ -190,14 +195,36 @@ private class BoardAudio(context:Context){
     }
 }
 
-@Composable private fun BoardCanvas(match:Match,modifier:Modifier){
+@Composable private fun BoardCanvas(match:Match,modifier:Modifier,pieceSet:String,boardTheme:String){
+    val context=LocalContext.current
+    val bitmaps by produceState<Map<Piece,Bitmap>>(emptyMap(),pieceSet){
+        value=withContext(Dispatchers.IO){
+            Piece.values().filter{it!=Piece.NONE}.mapNotNull{p->
+                val prefix=if(p.belongs(Side.WHITE))"w" else "b"
+                val suffix=if(p.kind()=="KNIGHT")"N" else p.kind().take(1)
+                val asset="pieces/"+pieceSet+"/"+prefix+suffix+".png"
+                runCatching{context.assets.open(asset).use{BitmapFactory.decodeStream(it)}}.getOrNull()?.let{p to it}
+            }.toMap()
+        }
+    }
+    val (lightSquare,darkSquare)=when(boardTheme){
+        "Icy Sea"->Color(0xFFDDEAF2) to Color(0xFF7398AE)
+        "Olive"->Color(0xFFEBEBCD) to Color(0xFF779556)
+        else->pale to brown
+    }
+    val imagePaint=remember{Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)}
+    val dest=remember{RectF()}
+
     var dimensions by remember {mutableStateOf(IntSize.Zero)}
     var dragged by remember {mutableStateOf<Square?>(null)}
     var dragPiece by remember {mutableStateOf(Piece.NONE)}
     var finger by remember {mutableStateOf(Offset.Zero)}
     val animation=remember {Animatable(1f)}
-    val pulse=rememberInfiniteTransition(label="check")
-    val checkAlpha by pulse.animateFloat(.25f,.8f,infiniteRepeatable(tween(480,easing=FastOutSlowInEasing),RepeatMode.Reverse),label="check alpha")
+    val checkAlpha=remember{Animatable(.25f)}
+    LaunchedEffect(match.checkSquare){
+        checkAlpha.snapTo(.25f)
+        if(match.checkSquare!=null)while(true){checkAlpha.animateTo(.8f,tween(480,easing=FastOutSlowInEasing));checkAlpha.animateTo(.25f,tween(480,easing=FastOutSlowInEasing))}
+    }
     val paint=remember {Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=Typeface.create("serif",Typeface.NORMAL);textAlign=Paint.Align.CENTER}}
     val labelPaint=remember {Paint(Paint.ANTI_ALIAS_FLAG).apply{typeface=Typeface.create("sans-serif-medium",Typeface.NORMAL)}}
     fun squareAt(p:Offset):Square? {
@@ -209,10 +236,10 @@ private class BoardAudio(context:Context){
     LaunchedEffect(match.last?.serial){
         val move=match.last?:return@LaunchedEffect
         animation.snapTo(0f)
-        val base=when(match.seconds){60->60;180->115;300->165;else->290}
+        val base=when(match.seconds){60->60;180->115;300->165;else->320}
         val first=move.moves.first()
         val distance=max(abs(file(first.to)-file(first.from)),abs(rank(first.to)-rank(first.from)))
-        val duration=(base*(.75f+distance*.085f)).toInt()
+        val duration=(base*(.75f+distance*.085f)).toInt().let{if(match.time(match.turn)<3000)minOf(it,70) else it}
         animation.animateTo(1f,tween(duration,easing=if(match.seconds==60)LinearEasing else FastOutSlowInEasing))
     }
     Canvas(modifier.clip(RoundedCornerShape(5.dp)).onSizeChanged{dimensions=it}.pointerInput(match){
@@ -248,6 +275,14 @@ private class BoardAudio(context:Context){
         fun fill(s:Square,color:Color){drawRect(color,top(s),Size(cell,cell))}
         fun piece(p:Piece,at:Offset,scale:Float=1f,alpha:Int=255){
             if(p==Piece.NONE)return
+            val bitmap=bitmaps[p]
+            if(bitmap!=null){
+                val half=cell*.49f*scale
+                dest.set(at.x-half,at.y-half,at.x+half,at.y+half)
+                imagePaint.alpha=alpha
+                drawIntoCanvas{it.nativeCanvas.drawBitmap(bitmap,null,dest,imagePaint)}
+                return
+            }
             val ch=glyphs[p.kind()]?:"?"
             drawIntoCanvas {c->
                 paint.textSize=cell*.87f*scale
@@ -259,11 +294,11 @@ private class BoardAudio(context:Context){
                 c.nativeCanvas.drawText(ch,at.x,baseline,paint)
             }
         }
-        for(s in squares)fill(s,if((file(s)+rank(s))%2==0)brown else pale)
+        for(s in squares)fill(s,if((file(s)+rank(s))%2==0)darkSquare else lightSquare)
         match.last?.moves?.firstOrNull()?.let{fill(it.from,Color(0x99D9D052));fill(it.to,Color(0x99D9D052))}
         match.queued.forEach{fill(it.from,Color(0x66FF5555));fill(it.to,Color(0x99FF5555))}
         match.selected?.let{fill(it,Color(0x996ABF38))}
-        match.checkSquare?.let{fill(it,Color.Red.copy(alpha=checkAlpha))}
+        match.checkSquare?.let{fill(it,Color.Red.copy(alpha=checkAlpha.value))}
         val targets=match.targets()
         val activeMotion=match.last?.moves.orEmpty().filterNot{match.last?.dragged==true&&it==match.last?.moves?.firstOrNull()}
         val progress=animation.value
