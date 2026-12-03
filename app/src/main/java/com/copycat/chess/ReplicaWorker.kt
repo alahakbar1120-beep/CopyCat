@@ -62,18 +62,46 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             if(games.isEmpty())return@withContext Result.failure(workDataOf("error" to "No matching standard chess games"))
             val buckets=supportedControls.associateWith{StyleBucket(it)}
             val newest=games.maxOf{it.end}
-            for((i,g) in games.withIndex()){
+            // Newest games per control are held out, not used to fit the validation profile.
+            val held=games.groupBy{it.seconds}.values.flatMap{g->if(g.size>=10)g.take((g.size/5).coerceAtMost(8)) else emptyList()}
+            val holdIds=held.map{it.id}.toSet()
+            val training=games.filterNot{it.id in holdIds}
+            for((i,g) in training.withIndex()){
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 buckets.getValue(g.seconds).observe(g,newest)
-                if(i%5==0||i==games.lastIndex)setProgress(workDataOf("stage" to "Analyzing moves","done" to i+1,"total" to games.size))
+                if(i%5==0||i==training.lastIndex)setProgress(workDataOf("stage" to "Analyzing moves","done" to i+1,"total" to training.size))
             }
+            if(buckets.values.sumOf{it.games}==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
+            setProgress(workDataOf("stage" to "Preparing Maia model","done" to 0,"total" to 1))
+            val modelReady=try{
+                MaiaEngine.download(applicationContext)
+                MaiaEngine.open(applicationContext).use{engine->
+                    for((i,g) in held.withIndex()){
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        buckets.getValue(g.seconds).validate(g,engine)
+                        setProgress(workDataOf("stage" to "Validating similarity","done" to i+1,"total" to held.size))
+                    }
+                }
+                true
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
+            // Only sample recent games; full-depth evaluation of all positions is too slow.
+            val sfReady=try{
+                Stockfish.open(applicationContext).use{sf->
+                    val sample=training.groupBy{it.seconds}.values.flatMap{it.take(6)}
+                    for((i,g) in sample.withIndex()){
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        buckets.getValue(g.seconds).observeLosses(g,sf,96)
+                        setProgress(workDataOf("stage" to "Measuring errors","done" to i+1,"total" to sample.size))
+                    }
+                }
+                true
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
+            // After validation, fit the newest held-out games too for actual play.
+            for(g in held)buckets.getValue(g.seconds).observe(g,newest)
             val style=ReplicaStyle(name,buckets,avatar)
-            if(style.count==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
-            setProgress(workDataOf("stage" to "Preparing Maia model","done" to style.count,"total" to style.count))
-            val modelReady=try{MaiaEngine.download(applicationContext);true}catch(e:Exception){false}
-            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady))
+            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady))
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:HttpStatus){if((e.code==429||e.code>=500)&&runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"HTTP error")))}
         catch(e:IOException){if(runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"Network error")))}
