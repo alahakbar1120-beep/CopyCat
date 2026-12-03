@@ -101,6 +101,15 @@ private class Store(context: Context) {
     var avatar: String
         get()=p.getString("avatar","") ?: ""
         set(v){p.edit().putString("avatar",v).apply()}
+    fun history(): List<String> = runCatching {
+        val a=JSONArray(p.getString("history","[]") ?: "[]")
+        (0 until a.length()).map{a.getString(it)}
+    }.getOrDefault(emptyList())
+    fun saveGame(pgn:String) {
+        if(history().firstOrNull()==pgn)return
+        val a=JSONArray();(listOf(pgn)+history()).take(100).forEach{a.put(it)}
+        p.edit().putString("history",a.toString()).apply()
+    }
     var sound: Boolean
         get()=p.getBoolean("sound",true)
         set(v){p.edit().putBoolean("sound",v).apply()}
@@ -121,6 +130,7 @@ private class Store(context: Context) {
     var eloDraft by remember { mutableStateOf(store.elo.toString()) }
     var avatar by remember { mutableStateOf(store.avatar) }
     var sound by remember { mutableStateOf(store.sound) }
+    var history by remember { mutableStateOf(store.history()) }
     val active=replicas.find { it.name==selected }
     fun replace(list: List<Replica>) { replicas=list; store.save(list) }
     val picker=rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -134,7 +144,7 @@ private class Store(context: Context) {
     }
     Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
         AnimatedContent(targetState=game,transitionSpec={ (fadeIn(tween(180))+slideInHorizontally(tween(220)){it/12}) togetherWith (fadeOut(tween(120))+slideOutHorizontally(tween(180)){-it/12}) },label="game route") { playing ->
-            if(playing && active!=null) GameShell(active,controls[control],side,player,elo,avatar){game=false}
+            if(playing && active!=null) BoardGame(active.name,controls[control].seconds,controls[control].label,side,player.trim().ifBlank{"Player"},elo,avatar,sound,{ n,u,s -> Avatar(n,u,s) },{ pgn -> store.saveGame(pgn);history=store.history() }){game=false}
             else Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(top=20.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -171,9 +181,21 @@ private class Store(context: Context) {
                             if(replicas.size>=5) Text("Profile limit reached. Delete a replica to add another.",color=Muted,fontSize=13.sp)
                             Spacer(Modifier.height(12.dp))
                         }
-                        1 -> Column(Modifier.fillMaxSize().padding(top=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
+                        1 -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top=16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)) {
                             Text("History",fontSize=26.sp,fontWeight=FontWeight.Bold)
-                            EmptyCard("No games yet","Completed games and PGN exports will appear here.",Icons.Rounded.History)
+                            if(history.isEmpty()) EmptyCard("No games yet","Completed games and PGN exports will appear here.",Icons.Rounded.History)
+                            history.forEach { pgn ->
+                                val tags=pgn.lineSequence().takeWhile{it.startsWith("[")}.toList()
+                                fun tag(key:String)=tags.firstOrNull{it.startsWith("[$key ")}?.substringAfter('"')?.substringBeforeLast('"') ?: "—"
+                                Row(Modifier.fillMaxWidth().clip(Corners).background(Surface).padding(14.dp),verticalAlignment=Alignment.CenterVertically){
+                                    Column(Modifier.weight(1f)){Text(tag("White")+" vs "+tag("Black"),fontWeight=FontWeight.Bold,maxLines=1);Text(tag("Result")+" · "+tag("Date"),color=Muted,fontSize=13.sp)}
+                                    IconButton(onClick={
+                                        val cb=context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                                        cb.setPrimaryClip(android.content.ClipData.newPlainText("PGN",pgn))
+                                        android.widget.Toast.makeText(context,"PGN copied",android.widget.Toast.LENGTH_SHORT).show()
+                                    }){Icon(Icons.Rounded.ContentCopy,"Copy PGN")}
+                                }
+                            }
                         }
                         else -> Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()),verticalArrangement=Arrangement.spacedBy(16.dp)) {
                             Text("Your profile",fontSize=26.sp,fontWeight=FontWeight.Bold,modifier=Modifier.padding(top=14.dp))
@@ -222,8 +244,8 @@ private class Store(context: Context) {
                         Controls(control){control=it}
                         Text("Your color",fontWeight=FontWeight.SemiBold)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){listOf("White","Random","Black").forEach { s->FilterChip(selected=side==s,onClick={side=s},label={Text(s)},modifier=Modifier.weight(1f)) }}
-                        Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Open game preview",fontWeight=FontWeight.Bold,fontSize=17.sp)}
-                        Text("Gameplay and analysis are not integrated in iteration 1.",color=Muted,fontSize=12.sp)
+                        Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Play practice game",fontWeight=FontWeight.Bold,fontSize=17.sp)}
+                        Text("Practice opponent only. Replica analysis arrives in iteration 3.",color=Muted,fontSize=12.sp)
                         TextButton(onClick={modal="delete"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Rounded.Delete,null,tint=Danger);Spacer(Modifier.width(8.dp));Text("Delete profile",color=Danger)}
                     }
                     "delete" -> {
@@ -234,9 +256,9 @@ private class Store(context: Context) {
                     }
                     "settings" -> {
                         Text("Settings",fontSize=25.sp,fontWeight=FontWeight.Bold)
-                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Move sounds");Text("Preference for the board in iteration 2",color=Muted,fontSize=12.sp)};Switch(checked=sound,onCheckedChange={sound=it;store.sound=it})}
+                        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Move sounds");Text("Move, capture, castle and check",color=Muted,fontSize=12.sp)};Switch(checked=sound,onCheckedChange={sound=it;store.sound=it})}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.1.0 · Interface preview",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.2.0 · Practice mode",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
@@ -301,27 +323,4 @@ private class Store(context: Context) {
 }
 @Composable private fun EmptyCard(title:String,subtitle:String,icon:androidx.compose.ui.graphics.vector.ImageVector){
     Column(Modifier.fillMaxWidth().clip(Corners).background(Surface).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)){Icon(icon,null,tint=Lime,modifier=Modifier.size(38.dp));Text(title,fontSize=23.sp,fontWeight=FontWeight.Bold);Text(subtitle,color=Muted)}
-}
-@Composable private fun GameShell(replica:Replica,control:Control,side:String,player:String,elo:Int,avatar:String,onBack:()->Unit){
-    Column(Modifier.fillMaxSize().padding(16.dp),verticalArrangement=Arrangement.spacedBy(14.dp)){
-        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){IconButton(onClick=onBack){Icon(Icons.Rounded.ArrowBack,"Back")};Text("Game preview",fontSize=21.sp,fontWeight=FontWeight.Bold,modifier=Modifier.weight(1f));Text(control.label,color=Lime)}
-        Spacer(Modifier.weight(1f))
-        PlayerRow(replica.name,"",control.seconds)
-        Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(5.dp)),contentAlignment=Alignment.Center){
-            Column(Modifier.fillMaxSize()){
-                repeat(8){r->Row(Modifier.weight(1f)){repeat(8){c->Box(Modifier.weight(1f).fillMaxHeight().background(if((r+c)%2==0)Cream else Color(0xFFB58863)))}}}
-            }
-            Box(Modifier.clip(RoundedCornerShape(16.dp)).background(Bg.copy(alpha=.93f)).padding(18.dp)){Text("Board · iteration 2",fontWeight=FontWeight.Bold)}
-        }
-        PlayerRow("$player ($elo)",avatar,control.seconds)
-        Text("Color: $side · preview only",color=Muted,modifier=Modifier.align(Alignment.CenterHorizontally))
-        Spacer(Modifier.weight(1f))
-        OutlinedButton(onClick=onBack,modifier=Modifier.fillMaxWidth().height(55.dp),shape=Corners){Text("Back to replicas")}
-    }
-}
-@Composable private fun PlayerRow(name:String,avatar:String,seconds:Int){
-    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(12.dp)){
-        Avatar(name,avatar,44);Text(name,fontSize=17.sp,fontWeight=FontWeight.SemiBold,modifier=Modifier.weight(1f),maxLines=1)
-        Box(Modifier.clip(RoundedCornerShape(14.dp)).background(Surface).padding(horizontal=16.dp,vertical=10.dp)){Text("%d:%02d".format(seconds/60,seconds%60),fontSize=28.sp,fontWeight=FontWeight.Bold)}
-    }
 }
