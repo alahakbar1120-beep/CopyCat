@@ -110,6 +110,12 @@ private class Store(context: Context) {
         val a=JSONArray();(listOf(pgn)+history()).take(100).forEach{a.put(it)}
         p.edit().putString("history",a.toString()).apply()
     }
+    var pieceSet:String
+        get()=p.getString("pieces","chessnut")?:"chessnut"
+        set(v){p.edit().putString("pieces",v).apply()}
+    var boardTheme:String
+        get()=p.getString("board_theme","Classic")?:"Classic"
+        set(v){p.edit().putString("board_theme",v).apply()}
     var sound: Boolean
         get()=p.getBoolean("sound",true)
         set(v){p.edit().putBoolean("sound",v).apply()}
@@ -124,12 +130,14 @@ private class Store(context: Context) {
     var selected by rememberSaveable { mutableStateOf("") }
     var control by rememberSaveable { mutableIntStateOf(1) }
     var side by rememberSaveable { mutableStateOf("Random") }
-    var game by rememberSaveable { mutableStateOf(false) }
+    var game by remember { mutableStateOf(false) }
     var player by remember { mutableStateOf(store.name) }
     var elo by remember { mutableIntStateOf(store.elo) }
     var eloDraft by remember { mutableStateOf(store.elo.toString()) }
     var avatar by remember { mutableStateOf(store.avatar) }
     var sound by remember { mutableStateOf(store.sound) }
+    var pieceSet by remember { mutableStateOf(store.pieceSet) }
+    var boardTheme by remember { mutableStateOf(store.boardTheme) }
     var history by remember { mutableStateOf(store.history()) }
     var styles by remember { mutableStateOf<Map<String,ReplicaStyle>>(emptyMap()) }
     var jobs by remember { mutableStateOf<Map<String,androidx.work.WorkInfo>>(emptyMap()) }
@@ -161,7 +169,7 @@ private class Store(context: Context) {
     }
     Box(Modifier.fillMaxSize().background(Bg).windowInsetsPadding(WindowInsets.displayCutout).imePadding()) {
         AnimatedContent(targetState=game,transitionSpec={ (fadeIn(tween(180))+slideInHorizontally(tween(220)){it/12}) togetherWith (fadeOut(tween(120))+slideOutHorizontally(tween(180)){-it/12}) },label="game route") { playing ->
-            if(playing && active!=null) BoardGame(active.name,controls[control].seconds,controls[control].label,side,player.trim().ifBlank{"Player"},elo,avatar,sound,activeBucket,{ n,u,s -> Avatar(n,u,s) },{ pgn -> store.saveGame(pgn);history=store.history() }){game=false}
+            if(playing && active!=null) BoardGame(active.name,controls[control].seconds,controls[control].label,side,player.trim().ifBlank{"Player"},elo,avatar,sound,activeBucket,activeStyle?.avatar.orEmpty(),pieceSet,boardTheme,{ n,u,s -> Avatar(n,u,s) },{ pgn -> store.saveGame(pgn);history=store.history() }){game=false}
             else Column(Modifier.fillMaxSize().padding(horizontal=22.dp)) {
                 Row(Modifier.fillMaxWidth().padding(top=20.dp,bottom=14.dp),verticalAlignment=Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
@@ -180,11 +188,11 @@ private class Store(context: Context) {
                             if(replicas.isEmpty()) Column(Modifier.fillMaxWidth().clip(Corners).background(Surface).padding(24.dp),verticalArrangement=Arrangement.spacedBy(12.dp)) {
                                 Icon(Icons.Rounded.Groups,null,tint=Lime,modifier=Modifier.size(40.dp))
                                 Text("Your first opponent",fontSize=23.sp,fontWeight=FontWeight.Bold)
-                                Text("Create a replica from a Chess.com username. Analysis becomes available when the engine is integrated.",color=Muted,lineHeight=20.sp)
+                                Text("Create a replica from a Chess.com username. Recent games are analyzed separately for each time control.",color=Muted,lineHeight=20.sp)
                             }
                             replicas.forEach { replica ->
                                 Row(Modifier.fillMaxWidth().clip(Corners).background(Surface).clickable {selected=replica.name;control=1;side="Random";modal="replica"}.padding(16.dp),verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)) {
-                                    Avatar(replica.name,"",52)
+                                    Avatar(replica.name,styles[replica.name]?.avatar.orEmpty(),52)
                                     Column(Modifier.weight(1f)) {
                                         Text(replica.name,fontSize=19.sp,fontWeight=FontWeight.SemiBold,maxLines=1)
                                         Text(styles[replica.name]?.let{"${it.count} analyzed games"} ?: if(jobs[replica.name]?.state?.isFinished==false)"Analyzing…" else "Not analyzed · ${replica.requestedGames} requested",color=Muted,fontSize=13.sp)
@@ -254,7 +262,7 @@ private class Store(context: Context) {
                     "add" -> AddReplica(replicas) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
                     "replica" -> if(active!=null) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                            Avatar(active.name,"",58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.rating?.let{"Recent Chess.com rating: $it"} ?: "No rating data",color=Muted)}
+                            Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.rating?.let{"Recent Chess.com rating: $it"} ?: "No rating data",color=Muted)}
                             IconButton(onClick={modal=""}){Icon(Icons.Rounded.Close,"Close")}
                         }
                         Text("Time control",fontWeight=FontWeight.SemiBold)
@@ -293,8 +301,12 @@ private class Store(context: Context) {
                     "settings" -> {
                         Text("Settings",fontSize=25.sp,fontWeight=FontWeight.Bold)
                         Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Column(Modifier.weight(1f)){Text("Move sounds");Text("Move, capture, castle and check",color=Muted,fontSize=12.sp)};Switch(checked=sound,onCheckedChange={sound=it;store.sound=it})}
+                        Text("Board",fontWeight=FontWeight.SemiBold)
+                        Row(horizontalArrangement=Arrangement.spacedBy(6.dp)){boardThemes.forEach{t->FilterChip(selected=boardTheme==t,onClick={boardTheme=t;store.boardTheme=t},label={Text(t)})}}
+                        Text("Pieces",fontWeight=FontWeight.SemiBold)
+                        Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){pieceSets.forEach{t->FilterChip(selected=pieceSet==t,onClick={pieceSet=t;store.pieceSet=t},label={Text(if(t=="chessnut")"Chessnut" else "Cburnett")})}}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.4.0 · Replica preview",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.5.0 · Replica preview",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
