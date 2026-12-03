@@ -1,6 +1,13 @@
 package com.copycat.chess
 
 import android.content.Context
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.content.pm.ServiceInfo
+import android.graphics.BitmapFactory
+import android.net.Uri
+import java.io.File
 import androidx.work.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -53,10 +60,52 @@ internal class ChessArchive {
     }
 }
 internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineWorker(context,params){
+    private fun foreground():ForegroundInfo{
+        val manager=applicationContext.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        val channel="copycat_analysis"
+        manager.createNotificationChannel(NotificationChannel(channel,"Replica analysis",NotificationManager.IMPORTANCE_LOW))
+        val notification=Notification.Builder(applicationContext,channel)
+            .setSmallIcon(android.R.drawable.ic_popup_sync)
+            .setContentTitle("CopyCat · Analyzing games")
+            .setContentText("Building a local replica profile")
+            .setOngoing(true).setOnlyAlertOnce(true)
+            .addAction(Notification.Action.Builder(null,"Cancel",WorkManager.getInstance(applicationContext).createCancelPendingIntent(id)).build())
+            .build()
+        return ForegroundInfo(id.hashCode() and Int.MAX_VALUE,notification,ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
+    }
+    private fun cacheAvatar(name:String,remote:String):String{
+        if(remote.isBlank())return ""
+        return runCatching{
+            val url=URL(remote)
+            val host=url.host.lowercase()
+            require(url.protocol=="https"&&(host=="chess.com"||host.endsWith(".chess.com")||host=="chesscomfiles.com"||host.endsWith(".chesscomfiles.com")))
+            val connection=url.openConnection() as HttpURLConnection
+            connection.instanceFollowRedirects=false
+            connection.connectTimeout=5000;connection.readTimeout=5000
+            val bytes=try{
+                require(connection.responseCode==200)
+                connection.inputStream.use{input->
+                    val out=java.io.ByteArrayOutputStream();val buffer=ByteArray(8192)
+                    while(true){val n=input.read(buffer);if(n<0)break;require(out.size()+n<=2_000_000);out.write(buffer,0,n)}
+                    out.toByteArray()
+                }
+            }finally{connection.disconnect()}
+            val bounds=BitmapFactory.Options().apply{inJustDecodeBounds=true}
+            BitmapFactory.decodeByteArray(bytes,0,bytes.size,bounds)
+            require(bounds.outWidth in 1..4096&&bounds.outHeight in 1..4096)
+            var sample=1
+            while(maxOf(bounds.outWidth,bounds.outHeight)/sample>256)sample*=2
+            val bitmap=BitmapFactory.decodeByteArray(bytes,0,bytes.size,BitmapFactory.Options().apply{inSampleSize=sample})?:error("Invalid avatar")
+            val file=File(applicationContext.filesDir,"avatar_"+profileKey(name)+".png")
+            try{file.outputStream().use{bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG,100,it)}}finally{bitmap.recycle()}
+            Uri.fromFile(file).toString()
+        }.getOrDefault("")
+    }
     override suspend fun doWork():Result=withContext(Dispatchers.IO){
         val name=inputData.getString("name")?:return@withContext Result.failure()
         val count=inputData.getInt("count",100).coerceIn(20,500)
         try{
+            try{setForeground(foreground())}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){/* OS may disallow foreground work; ordinary worker is the fallback. */}
             val start=System.currentTimeMillis()
             val (games,avatar)=ChessArchive().download(name,count){n,msg->setProgress(workDataOf("stage" to msg,"done" to n,"total" to count))}
             if(games.isEmpty())return@withContext Result.failure(workDataOf("error" to "No matching standard chess games"))
@@ -98,7 +147,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
             // After validation, fit the newest held-out games too for actual play.
             for(g in held)buckets.getValue(g.seconds).observe(g,newest)
-            val style=ReplicaStyle(name,buckets,avatar)
+            val style=ReplicaStyle(name,buckets,cacheAvatar(name,avatar))
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
             Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady))
