@@ -15,12 +15,19 @@ Android chess replicas · Kotlin + Jetpack Compose.
 - Temporary legal-move practice opponent, NOT a personalized replica. No estimated rating is shown.
 - Five JVM test cases; Android device behavior and 60 FPS still require testing.
 
+## Iteration 3 — archive and engine integration
+- Public Chess.com monthly archive import (20–500 requested recent games), standard chess, exact 1+0, 3+0, 5+0, 10+0 only.
+- WorkManager background task, progress, cancel/retry, atomic local profile persistence.
+- Recency weighting, opening position frequencies, move-type preferences and PGN clock sample distributions separated by control.
+- Local Maia-3 5M ONNX adapter with SHA-256 checked model download, legal move masking and statistical fallback. Native inference has not yet been validated against the browser reference.
+- Profile rating currently reflects recent historical Chess.com ratings, NOT calibrated playing strength.
+- Stockfish, evaluation-based error/skill modeling, opponent premoves, calibrated Elo and validation remain for the next iteration. A statistical fallback is explicitly labeled; it is not an accurate player clone.
+
 ## Build
 JDK 17, Gradle 8.9, Android SDK 35: `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`.
 GitHub Actions provides a debug APK artifact when the build succeeds.
 
 ## Remaining iterations
-3. Chess.com import, Maia/Stockfish, background analysis, profiles by time control.
 4. Personalization, timing, estimated Elo, validation, bot premoves.
 5. Integration, stability, APK and UX tests.
 6. Similarity improvements, analysis performance and final fixes.
