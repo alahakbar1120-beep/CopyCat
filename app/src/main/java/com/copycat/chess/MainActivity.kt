@@ -142,14 +142,23 @@ private class Store(context: Context) {
     var styles by remember { mutableStateOf<Map<String,ReplicaStyle>>(emptyMap()) }
     var jobs by remember { mutableStateOf<Map<String,androidx.work.WorkInfo>>(emptyMap()) }
     LaunchedEffect(replicas) {
+        val cached=mutableMapOf<String,Pair<Long,ReplicaStyle?>>()
         while(true) {
             val data=withContext(Dispatchers.IO){
                 val wm=androidx.work.WorkManager.getInstance(context)
-                val s=replicas.mapNotNull{r->ReplicaStyle.read(context,r.name)?.let{r.name to it}}.toMap()
-                val j=replicas.mapNotNull{r->wm.getWorkInfosForUniqueWork(ReplicaWorker.workName(r.name)).get().lastOrNull()?.let{r.name to it}}.toMap()
+                val s=replicas.mapNotNull{r->
+                    val modified=ReplicaStyle.file(context,r.name).lastModified()
+                    val old=cached[r.name]
+                    val style=if(old!=null&&old.first==modified)old.second else ReplicaStyle.read(context,r.name).also{cached[r.name]=modified to it}
+                    style?.let{r.name to it}
+                }.toMap()
+                val j=replicas.mapNotNull{r->
+                    val all=runCatching{wm.getWorkInfosForUniqueWork(ReplicaWorker.workName(r.name)).get()}.getOrDefault(emptyList())
+                    (all.firstOrNull{!it.state.isFinished}?:all.lastOrNull())?.let{r.name to it}
+                }.toMap()
                 s to j
             }
-            styles=data.first;jobs=data.second;kotlinx.coroutines.delay(1000)
+            styles=data.first;jobs=data.second;kotlinx.coroutines.delay(if(jobs.values.any{!it.state.isFinished})1000L else 2500L)
         }
     }
     val active=replicas.find { it.name==selected }
@@ -295,7 +304,7 @@ private class Store(context: Context) {
                     "delete" -> {
                         Text("Delete replica?",fontSize=24.sp,fontWeight=FontWeight.Bold)
                         Text("Remove $selected and its local profile. This cannot be undone.",color=Muted)
-                        Button(onClick={ReplicaWorker.cancel(context,selected);ReplicaStyle.file(context,selected).delete();replace(replicas.filterNot{it.name==selected});selected="";modal=""},colors=ButtonDefaults.buttonColors(containerColor=Danger,contentColor=Bg),modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Delete")}
+                        Button(onClick={ReplicaWorker.cancel(context,selected);ReplicaStyle.file(context,selected).delete();java.io.File(context.filesDir,"avatar_"+profileKey(selected)+".png").delete();replace(replicas.filterNot{it.name==selected});selected="";modal=""},colors=ButtonDefaults.buttonColors(containerColor=Danger,contentColor=Bg),modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Delete")}
                         OutlinedButton(onClick={modal="replica"},modifier=Modifier.fillMaxWidth().height(52.dp),shape=Corners){Text("Cancel")}
                     }
                     "settings" -> {
