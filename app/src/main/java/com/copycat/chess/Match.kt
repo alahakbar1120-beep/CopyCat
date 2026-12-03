@@ -39,6 +39,8 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
     private val history=mutableListOf(board.fen)
     fun engineHistory():List<String> = history.takeLast(8)
     private val moves=MoveList()
+    private var botPlan:Pair<Int,Move>?=null
+    private fun material(p:Piece)=when(p.kind()){ "PAWN"->1;"KNIGHT","BISHOP"->3;"ROOK"->5;"QUEEN"->9;else->0 }
     private val clocks=mutableMapOf(Side.WHITE to seconds*1000L,Side.BLACK to seconds*1000L)
     private var started=now()
     var revision by mutableIntStateOf(0);private set
@@ -123,6 +125,33 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         if(myTurn){
             legal.find{it.from==m.from&&it.to==m.to&&it.promotion==m.promotion}?.let{play(it,dragged)}
         }else if(queued.size<12){queued=queued+m}
+    }
+    // Prepared on the human turn, from a hypothetical reply; never sees the actual next move.
+    fun prepareBotPremove(expected:Int,style:StyleBucket?){
+        if(finished||!myTurn||revision!=expected||style==null||style.games==0)return
+        botPlan=null
+        val remaining=time(opposite(human))
+        val quick=style.times.values.flatten().let{v->if(v.size>=10)v.count{it<=.15}.toDouble()/v.size else 0.0}
+        if(remaining>5000&&Random.nextDouble()>quick.coerceAtMost(.35))return
+        val captures=legal.filter{board.getPiece(it.to).belongs(opposite(human))}
+        val predicted=if(captures.isNotEmpty())captures.maxByOrNull{material(board.getPiece(it.to))} else if(remaining<=5000)legal.randomOrNull() else null
+        if(predicted==null)return
+        val simulated=Board().apply{loadFromFen(board.fen)}
+        if(!simulated.doMove(predicted))return
+        val replies=simulated.legalMoves()
+        val recaptures=replies.filter{it.to==predicted.to&&simulated.getPiece(it.to).belongs(human)}
+        val planned=if(recaptures.isNotEmpty())recaptures.minByOrNull{material(simulated.getPiece(it.from))}
+            else if(remaining<=5000)style.choose(simulated,replies,moves.size+1) else null
+        if(planned!=null)botPlan=expected+1 to planned
+    }
+    fun executeBotPremove(expected:Int):Boolean{
+        val plan=botPlan;botPlan=null
+        if(finished||myTurn||revision!=expected||plan?.first!=expected)return false
+        val move=legal.find{it==plan.second}?:return false
+        if(time(turn)<=100){clocks[turn]=0;tick();return true}
+        clocks[turn]=clocks.getValue(turn)-100
+        play(move,false)
+        return true
     }
     fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
     fun botMove(expectedRevision:Int,style:StyleBucket?=null,policy:Map<Move,Double>?=null){
