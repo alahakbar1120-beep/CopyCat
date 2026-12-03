@@ -21,6 +21,7 @@ targetCompatibility = JavaVersion.VERSION_17
 kotlinOptions { jvmTarget = "17" }
 }
 dependencies {
+implementation("com.microsoft.onnxruntime:onnxruntime-android:1.24.3")
 implementation("androidx.work:work-runtime-ktx:2.10.0")
 implementation("com.github.bhlangonijr:chesslib:1.3.7")
 testImplementation("junit:junit:4.13.2")
