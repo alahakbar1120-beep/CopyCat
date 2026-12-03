@@ -108,7 +108,7 @@ private class BoardAudio(context:Context){
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
-    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else null,if(human==Side.BLACK)elo else null)}
+    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else style?.rating,if(human==Side.BLACK)elo else style?.rating)}
     val audio=remember {BoardAudio(context.applicationContext)}
     DisposableEffect(audio){onDispose{audio.release()}}
     var clockTick by remember {mutableLongStateOf(android.os.SystemClock.elapsedRealtime())}
@@ -123,6 +123,7 @@ private class BoardAudio(context:Context){
         if(!finished){
             val expected=match.revision
             if(!match.myTurn){
+                if(match.executeBotPremove(expected))return@LaunchedEffect
                 val start=android.os.SystemClock.elapsedRealtime()
                 val target=match.botDelay(style)
                 val history=match.engineHistory()
@@ -136,6 +137,7 @@ private class BoardAudio(context:Context){
                 match.botMove(expected,style,policy)
             }
             else if(match.queued.isNotEmpty()){delay(16);match.executePremove()}
+            else { delay(80);match.prepareBotPremove(expected,style) }
         }
     }
     LaunchedEffect(match.last?.serial){if(sound)match.last?.let{audio.play(it.sound)}}
