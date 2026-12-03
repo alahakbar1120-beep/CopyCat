@@ -21,14 +21,21 @@ Android chess replicas · Kotlin + Jetpack Compose.
 - Recency weighting, opening position frequencies, move-type preferences and PGN clock sample distributions separated by control.
 - Local Maia-3 5M ONNX adapter with SHA-256 checked model download, legal move masking and statistical fallback. Native inference has not yet been validated against the browser reference.
 - Profile rating currently reflects recent historical Chess.com ratings, NOT calibrated playing strength.
-- Stockfish, evaluation-based error/skill modeling, opponent premoves, calibrated Elo and validation remain for the next iteration. A statistical fallback is explicitly labeled; it is not an accurate player clone.
+- See iteration 4 for the subsequent implementation; calibrated Elo remains pending. A statistical fallback is explicitly labeled; it is not an accurate player clone.
+
+## Iteration 4 — replica behavior and validation
+- Maia engine checks pinned reference logits at initialization, and detects actual ONNX rating tensor types. A failed reference check disables Maia and leaves a labeled statistical fallback.
+- Opening frequencies, opportunity-normalized move preferences, material-based endgame categories, clock-aware timing and speculative legal bot premoves.
+- Hold out newest games per control to compare Maia's top move with personalized ranking. After measurement, include those games in the final profile. Measurements are position prediction rates, not Elo or a guarantee of style fidelity.
+- Optional Stockfish 18 UCI evaluation of sampled recent positions with bounded node counts; per-phase error distributions influence experimental policy temperature.
+- Stockfish ARM64 packaging in CI; Android 10+ required. Stockfish source and GPLv3: https://github.com/official-stockfish/Stockfish/tree/sf_18 ; original binary/source archive: https://github.com/official-stockfish/Stockfish/releases/tag/sf_18 . Maia-3 model is AGPL-3.0: https://github.com/CSSLab/maia3 . Distribution licensing and complete corresponding source notices must be reviewed before release.
+- Historic Chess.com ratings are labeled as such. Calibrated playing-strength Elo and actual device performance are still unverified.
 
 ## Build
 JDK 17, Gradle 8.9, Android SDK 35: `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`.
 GitHub Actions provides a debug APK artifact when the build succeeds.
 
 ## Remaining iterations
-4. Personalization, timing, estimated Elo, validation, bot premoves.
 5. Integration, stability, APK and UX tests.
 6. Similarity improvements, analysis performance and final fixes.
 
