@@ -19,7 +19,7 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
     private val shape=(session.inputInfo.getValue("tokens").info as TensorInfo).shape
     private val channels=shape.last().toInt()
     init{require(shape.size==3&&shape[1]==64L&&channels in listOf(96,97,100)){"Unsupported Maia token tensor"}}
-    fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int):Map<Move,Double>{
+    @Synchronized fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int):Map<Move,Double>{
         require(history.isNotEmpty())
         val data=FloatArray(64*channels)
         val actual=history.takeLast(8)
@@ -55,7 +55,7 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
             }
         }
     }
-    override fun close(){session.close()}
+    @Synchronized override fun close(){session.close()}
     companion object{
         private const val URL_5M="https://raw.githubusercontent.com/Dash1971/maia-chess-android/4e80de9402f6d1944d6582d7a6ab09b8b33fe223/assets/models/maia3-5m.onnx"
         private const val SHA="ddae2aa893b5ca7ec94d24178871f1c337d09fd72ff38abe8d76b8ecf08cb942"
