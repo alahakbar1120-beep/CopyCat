@@ -176,8 +176,12 @@ internal fun StyleBucket.choose(board:Board,legal:List<Move>,ply:Int,base:Map<Mo
 }
 internal fun StyleBucket.delayMs(remaining:Long,ply:Int):Long{
     val samples=times[timeKey(remaining/1000.0,ply)].orEmpty()
-    val estimate=if(samples.isNotEmpty())samples.random() else if(times.isNotEmpty())times.values.flatten().random() else seconds/40.0
-    return (estimate*1000).toLong().coerceAtLeast(100)
+    val nearby=times.filterKeys{it.substringBefore(':')==timeKey(remaining/1000.0,ply).substringBefore(':')}.values.flatten()
+    val pool=if(samples.size>=5)samples else if(nearby.isNotEmpty())nearby else times.values.flatten()
+    val estimate=if(pool.isNotEmpty())pool.random() else seconds/40.0
+    // Sparse data falls back to clock-aware timing; recorded delays may still flag.
+    val adjusted=if(samples.isNotEmpty()||nearby.isNotEmpty())estimate else min(estimate,max(.10,remaining/1000.0/18))
+    return (adjusted*1000).toLong().coerceAtLeast(100)
 }
 
 internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Map<Move,Double>{
@@ -186,7 +190,10 @@ internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:
         val observed=traits[key]?:0.0
         val offered=opportunities[key]?:0.0
         val adjustment=if(offered>0)((observed+2)/(offered+8)*4).coerceIn(.3,2.5).pow(.65) else 1.0
-        (base?.get(m)?:if(base==null)1.0 else 1e-9)*adjustment
+        val sample=losses[phaseKey(board,ply)].orEmpty()
+        // Experimental temperature adjustment from recent errors, not an Elo estimator.
+        val temperature=if(sample.size>=12)(.9+sample.average()/500.0).coerceIn(.9,1.5) else 1.0
+        (base?.get(m)?.coerceAtLeast(1e-12)?.pow(1.0/temperature)?:if(base==null)1.0 else 1e-9)*adjustment
     }
 }
 internal fun parsedGame(game:ArchiveGame):List<Move>?=runCatching{
