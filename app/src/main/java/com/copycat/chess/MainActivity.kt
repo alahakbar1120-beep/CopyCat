@@ -118,6 +118,7 @@ private class Store(context: Context) {
     var game by rememberSaveable { mutableStateOf(false) }
     var player by remember { mutableStateOf(store.name) }
     var elo by remember { mutableIntStateOf(store.elo) }
+    var eloDraft by remember { mutableStateOf(store.elo.toString()) }
     var avatar by remember { mutableStateOf(store.avatar) }
     var sound by remember { mutableStateOf(store.sound) }
     val active=replicas.find { it.name==selected }
@@ -185,9 +186,9 @@ private class Store(context: Context) {
                             OutlinedTextField(value=player,onValueChange={if(it.length<=32){player=it;store.name=it.trim().ifBlank{"Player"}}},label={Text("Display name")},singleLine=true,modifier=Modifier.fillMaxWidth(),shape=Corners)
                             Text("Your displayed Chess.com Elo",color=Muted)
                             Text(elo.toString(),fontSize=34.sp,fontWeight=FontWeight.Black,color=Lime)
-                            Slider(value=elo.toFloat(),onValueChange={elo=it.toInt();store.elo=elo},valueRange=100f..3200f)
+                            Slider(value=elo.toFloat(),onValueChange={elo=it.toInt();eloDraft=elo.toString();store.elo=elo},valueRange=100f..3200f)
                             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("100",color=Muted);Text("3200",color=Muted)}
-                            OutlinedTextField(value=elo.toString(),onValueChange={v->v.toIntOrNull()?.let{if(it in 100..3200){elo=it;store.elo=it}}},label={Text("Elo (100–3200)")},readOnly=true,modifier=Modifier.fillMaxWidth(),shape=Corners)
+                            OutlinedTextField(value=eloDraft,onValueChange={v->if(v.length<=4 && v.all{it.isDigit()}){eloDraft=v;v.toIntOrNull()?.let{if(it in 100..3200){elo=it;store.elo=it}}}},label={Text("Elo (100–3200)")},isError=eloDraft.toIntOrNull()?.let{it !in 100..3200} ?: true,singleLine=true,keyboardOptions=androidx.compose.foundation.text.KeyboardOptions(keyboardType=androidx.compose.ui.text.input.KeyboardType.Number),modifier=Modifier.fillMaxWidth(),shape=Corners)
                             Text("Your rating is manually set. Replica ratings will be estimated after analysis.",color=Muted,fontSize=13.sp)
                         }
                     }
@@ -256,7 +257,7 @@ private class Store(context: Context) {
     OutlinedTextField(value=name,onValueChange={if(it.length<=32)name=it},label={Text("Chess.com username")},singleLine=true,isError=duplicate,modifier=Modifier.fillMaxWidth(),shape=Corners)
     if(duplicate)Text("This player already has a profile.",color=Danger,fontSize=13.sp)
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Games to analyze",modifier=Modifier.weight(1f));Text(count.toString(),color=Lime,fontSize=28.sp,fontWeight=FontWeight.Bold)}
-    Slider(value=count.toFloat(),onValueChange={count=(it/10).toInt().times(10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
+    Slider(value=count.toFloat(),onValueChange={count=(kotlin.math.round(it/10).toInt()*10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("20",color=Muted);Text("500",color=Muted)}
     Text("Analysis time and similarity: available after benchmarking.",color=Muted,fontSize=13.sp)
     Button(onClick={onAdd(normalized,count)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
@@ -279,7 +280,7 @@ private class Store(context: Context) {
 
 @Composable private fun Avatar(name:String,uri:String,size:Int) {
     val context=LocalContext.current
-    val bitmap by produceState<ImageBitmap?>(initialValue=null,uri) {
+    val bitmap by produceState<ImageBitmap?>(initialValue=null,key1=uri) {
         value=null
         if(uri.isNotBlank())value=withContext(Dispatchers.IO){
             runCatching {
