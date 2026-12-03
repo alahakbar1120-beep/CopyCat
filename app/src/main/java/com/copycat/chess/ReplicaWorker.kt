@@ -71,7 +71,9 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             if(style.count==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
-            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start))
+            setProgress(workDataOf("stage" to "Preparing Maia model","done" to style.count,"total" to style.count))
+            val modelReady=try{MaiaEngine.download(applicationContext);true}catch(e:Exception){false}
+            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady))
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:HttpStatus){if((e.code==429||e.code>=500)&&runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"HTTP error")))}
         catch(e:IOException){if(runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"Network error")))}
