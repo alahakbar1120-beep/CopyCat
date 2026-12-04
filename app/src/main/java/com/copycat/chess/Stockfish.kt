@@ -44,14 +44,14 @@ internal class Stockfish private constructor(private val process:Process):Closea
         until(5000){line->
             if(line.startsWith("info ")&&!line.contains("lowerbound")&&!line.contains("upperbound")){
                 val m=Regex("""\bscore (cp|mate) (-?\d+)""").find(line)
-                if(m!=null){val v=m.groupValues[2].toInt();value=if(m.groupValues[1]=="cp")v.coerceIn(-3000,3000) else if(v>=0)3000 else -3000}
+                if(m!=null){val v=m.groupValues[2].toInt();value=if(m.groupValues[1]=="cp")v.coerceIn(-3000,3000) else if(v>0)3000-minOf(100,kotlin.math.abs(v))*5 else -3000+minOf(100,kotlin.math.abs(v))*5}
             }
             line.startsWith("bestmove ")
         }
         return value
     }
     /** Score several plausible candidate moves in a single bounded search. */
-    @Synchronized fun candidates(fen:String,legal:List<Move>,nodes:Int,limit:Int=6,preferred:List<Move> = emptyList()):Map<Move,Int>{
+    @Synchronized fun candidates(fen:String,legal:List<Move>,nodes:Int,limit:Int=6,preferred:List<Move> = emptyList(),timeLimitMs:Int=800):Map<Move,Int>{
         if(legal.isEmpty())return emptyMap()
         require(!fen.contains('\n')&&!fen.contains('\r'))
         val byUci=legal.associateBy{moveKey(it)}
@@ -63,8 +63,9 @@ internal class Stockfish private constructor(private val process:Process):Closea
         val scores=mutableMapOf<Move,Pair<Int,Int>>()
         val suffix=if(preferred.isEmpty())"" else " searchmoves "+allowed.joinToString(" "){moveKey(it)}
         try{
-            send("go nodes "+nodes.coerceIn(200,30000)+suffix)
-            until(5000){line->
+            val limitMs=timeLimitMs.coerceIn(20,3000)
+            send("go nodes "+nodes.coerceIn(200,30000)+" movetime "+limitMs+suffix)
+            until(limitMs.toLong()+500){line->
                 if(line.startsWith("info ")&&!line.contains("lowerbound")&&!line.contains("upperbound")){
                     val pv=Regex("""\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)""").find(line)?.groupValues?.get(1)
                     val m=pv?.let{byUci[it]}
@@ -77,10 +78,13 @@ internal class Stockfish private constructor(private val process:Process):Closea
                 }
                 line.startsWith("bestmove ")
             }
-        }finally{send("setoption name MultiPV value 1")}
+        }catch(e:Exception){
+            runCatching{send("stop");until(300){it.startsWith("bestmove ")}}.onFailure{process.destroyForcibly()}
+            throw e
+        }finally{if(process.isAlive)send("setoption name MultiPV value 1")}
         return scores.mapValues{it.value.second}
     }
-    override fun close(){
+    @Synchronized override fun close(){
         runCatching{send("quit")};runCatching{output.close()};process.destroy()
         if(!process.waitFor(500,TimeUnit.MILLISECONDS))process.destroyForcibly()
     }
