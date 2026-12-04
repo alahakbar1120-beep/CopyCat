@@ -57,3 +57,11 @@ GitHub Actions provides a debug APK artifact when the build succeeds.
 
 Chesslib: https://github.com/bhlangonijr/chesslib (Apache-2.0).
 Exact artwork, audio quality, complete edge-case coverage and device performance are not yet verified.
+
+## 0.7.0 — replica quality iteration 1 of 2
+- Recorded opening moves take priority, with recent-game weighting and cross-control opening evidence when local evidence is missing.
+- Offline Stockfish candidate scores constrain Maia/style choices using sampled recent centipawn losses. If native engines are unavailable, a two-ply local tactical evaluator replaces random play.
+- Expanded Stockfish sample ceiling from 96 to 320 positions per control and up to 30 recent games per control; actual counts depend on data and engine availability.
+- Timing is sampled from matching clock/phase bands without borrowing long delays from unrelated time bands. Recent ratings are represented by the median of the 15 latest valid games in the selected control, not a calibrated replica Elo.
+- Old profiles must be refreshed (schema 2). Four additional JVM regression tests cover openings, fallback tactics, shared opening evidence and time bands.
+- Still pending: confirmed CI for this version, actual Android engine and timing performance, independent prediction calibration and measured playing strength. No numeric similarity guarantee is made.
