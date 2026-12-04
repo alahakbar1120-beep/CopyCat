@@ -143,7 +143,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         val replies=simulated.legalMoves()
         val recaptures=replies.filter{it.to==predicted.to&&simulated.getPiece(it.to).belongs(human)}
         val planned=if(recaptures.isNotEmpty())recaptures.minByOrNull{material(simulated.getPiece(it.from))}
-            else if(remaining<=5000)style.choose(simulated,replies,moves.size+1) else null
+            else null
         if(planned!=null)botPlan=expected+1 to planned
     }
     fun executeBotPremove(expected:Int):Boolean{
@@ -153,6 +153,10 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         if(!chargePremove())return true
         play(move,false)
         return true
+    }
+    fun applyBotMove(expected:Int,move:Move?){
+        if(finished||myTurn||revision!=expected)return
+        if(move!=null&&move in legal)play(move,false)
     }
     fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
     fun botMove(expectedRevision:Int,style:StyleBucket?=null,policy:Map<Move,Double>?=null){
