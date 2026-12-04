@@ -315,7 +315,7 @@ private class Store(context: Context) {
                         Text("Pieces",fontWeight=FontWeight.SemiBold)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){pieceSets.forEach{t->FilterChip(selected=pieceSet==t,onClick={pieceSet=t;store.pieceSet=t},label={Text(if(t=="chessnut")"Chessnut" else "Cburnett")})}}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.5.0 · Replica preview",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.6.0 · Replica preview",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
@@ -338,7 +338,7 @@ private class Store(context: Context) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Games to analyze",modifier=Modifier.weight(1f));Text(count.toString(),color=Lime,fontSize=28.sp,fontWeight=FontWeight.Bold)}
     Slider(value=count.toFloat(),onValueChange={count=(kotlin.math.round(it/10).toInt()*10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("20",color=Muted);Text("500",color=Muted)}
-    Text("Analysis time varies by archive size. Similarity is not yet measured.",color=Muted,fontSize=13.sp)
+    Text("Analysis can take several minutes. Similarity is measured on held-out games when enough data is available.",color=Muted,fontSize=13.sp)
     Button(onClick={onAdd(normalized,count)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
 }
 
