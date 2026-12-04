@@ -136,7 +136,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             // Only sample recent games; full-depth evaluation of all positions is too slow.
             val sfReady=try{
                 Stockfish.open(applicationContext).use{sf->
-                    val sample=training.groupBy{it.seconds}.values.flatMap{it.take(6)}
+                    val sample=games.groupBy{it.seconds}.values.flatMap{it.take(6)}
                     for((i,g) in sample.withIndex()){
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
                         buckets.getValue(g.seconds).observeLosses(g,sf,96)
