@@ -150,15 +150,15 @@ internal class StyleBucket(val seconds:Int){
         }
     }
 }
-internal data class ReplicaStyle(val name:String,val buckets:Map<Int,StyleBucket>,val avatar:String="",val updated:Long=System.currentTimeMillis()){
+internal data class ReplicaStyle(val name:String,val buckets:Map<Int,StyleBucket>,val avatar:String="",val updated:Long=System.currentTimeMillis(),val schema:Int=1){
     val count get()=buckets.values.sumOf{it.games}
-    fun json()=JSONObject().put("name",name).put("avatar",avatar).put("updated",updated)
+    fun json()=JSONObject().put("name",name).put("avatar",avatar).put("updated",updated).put("schema",schema)
         .put("buckets",JSONArray(buckets.values.map{it.toJson()}))
     companion object{
         fun read(context:Context,name:String):ReplicaStyle?=runCatching{
             val j=JSONObject(file(context,name).readText())
             val a=j.getJSONArray("buckets")
-            ReplicaStyle(j.getString("name"),(0 until a.length()).map{StyleBucket.fromJson(a.getJSONObject(it))}.associateBy{it.seconds},j.optString("avatar"),j.optLong("updated"))
+            ReplicaStyle(j.getString("name"),(0 until a.length()).map{StyleBucket.fromJson(a.getJSONObject(it))}.associateBy{it.seconds},j.optString("avatar"),j.optLong("updated"),j.optInt("schema",1))
         }.getOrNull()
         fun file(context:Context,name:String)=File(context.filesDir,"style_"+profileKey(name)+".json")
         fun save(context:Context,style:ReplicaStyle){
