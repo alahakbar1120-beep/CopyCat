@@ -110,17 +110,18 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             val (games,avatar)=ChessArchive().download(name,count){n,msg->setProgress(workDataOf("stage" to msg,"done" to n,"total" to count))}
             if(games.isEmpty())return@withContext Result.failure(workDataOf("error" to "No matching standard chess games"))
             val buckets=supportedControls.associateWith{StyleBucket(it)}
-            val newest=games.maxOf{it.end}
+            val newestByControl=games.groupBy{it.seconds}.mapValues{(_,g)->g.maxOf{it.end}}
             // Newest games per control are held out, not used to fit the validation profile.
             val held=games.groupBy{it.seconds}.values.flatMap{g->if(g.size>=10)g.take((g.size/5).coerceAtMost(8)) else emptyList()}
             val holdIds=held.map{it.id}.toSet()
             val training=games.filterNot{it.id in holdIds}
             for((i,g) in training.withIndex()){
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                buckets.getValue(g.seconds).observe(g,newest)
+                buckets.getValue(g.seconds).observe(g,newestByControl.getValue(g.seconds))
                 if(i%5==0||i==training.lastIndex)setProgress(workDataOf("stage" to "Analyzing moves","done" to i+1,"total" to training.size))
             }
             if(buckets.values.sumOf{it.games}==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
+            mergeOpeningEvidence(buckets.values)
             setProgress(workDataOf("stage" to "Preparing Maia model","done" to 0,"total" to 1))
             var maiaError=""
             val modelReady=try{
@@ -137,10 +138,10 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             // Only sample recent games; full-depth evaluation of all positions is too slow.
             val sfReady=try{
                 Stockfish.open(applicationContext).use{sf->
-                    val sample=games.groupBy{it.seconds}.values.flatMap{it.take(6)}
+                    val sample=games.groupBy{it.seconds}.values.flatMap{it.take(30)}
                     for((i,g) in sample.withIndex()){
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        buckets.getValue(g.seconds).observeLosses(g,sf,96)
+                        buckets.getValue(g.seconds).observeLosses(g,sf,320)
                         setProgress(workDataOf("stage" to "Measuring errors","done" to i+1,"total" to sample.size))
                     }
                 }
@@ -148,7 +149,8 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
             // After validation, fit the newest held-out games too for actual play.
             for(g in held)buckets.getValue(g.seconds).observe(g,newest)
-            val style=ReplicaStyle(name,buckets,cacheAvatar(name,avatar))
+            mergeOpeningEvidence(buckets.values)
+            val style=ReplicaStyle(name,buckets,cacheAvatar(name,avatar),schema=2)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
             Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError))
