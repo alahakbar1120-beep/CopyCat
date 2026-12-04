@@ -99,7 +99,7 @@ internal object ReplicaOpponent {
             val evaluated=runCatching{
                 val first=sf.candidates(fen,legal,nodes,5,timeLimitMs=targetBudget)
                 val ordered=tactical.entries.sortedByDescending{it.value}
-                val spread=listOf(0,.25,.5,.75,1.0).map{q->ordered[(q*ordered.lastIndex).roundToInt()].key}
+                val spread=listOf(0.0,.25,.5,.75,1.0).map{q->ordered[(q*ordered.lastIndex).roundToInt()].key}
                 val candidates=(first.keys+preferred+spread).distinct()
                 if(first.isNotEmpty()&&targetMs>=500)
                     sf.candidates(fen,legal,nodes,candidates.size,candidates,timeLimitMs=targetBudget).ifEmpty{first}
