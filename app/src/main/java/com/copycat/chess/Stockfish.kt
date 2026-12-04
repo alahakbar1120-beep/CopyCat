@@ -1,13 +1,15 @@
 package com.copycat.chess
 
 import android.content.Context
+import com.github.bhlangonijr.chesslib.Board
+import com.github.bhlangonijr.chesslib.move.Move
 import java.io.File
 import java.io.Closeable
 import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.TimeUnit
 import kotlin.concurrent.thread
 
-/** Local UCI evaluator, never used as the player's opponent or as live hints. */
+/** Local UCI evaluator for offline replica analysis and candidate scoring. Never provides player hints. */
 internal class Stockfish private constructor(private val process:Process):Closeable{
     private val lines=LinkedBlockingQueue<String>(4096)
     private val output=process.outputStream.bufferedWriter()
@@ -47,6 +49,36 @@ internal class Stockfish private constructor(private val process:Process):Closea
             line.startsWith("bestmove ")
         }
         return value
+    }
+    /** Score several plausible candidate moves in a single bounded search. */
+    @Synchronized fun candidates(fen:String,legal:List<Move>,nodes:Int,limit:Int=6,preferred:List<Move> = emptyList()):Map<Move,Int>{
+        if(legal.isEmpty())return emptyMap()
+        require(!fen.contains('\n')&&!fen.contains('\r'))
+        val byUci=legal.associateBy{moveKey(it)}
+        val allowed=if(preferred.isEmpty())legal else preferred.filter{it in legal}.distinct()
+        if(allowed.isEmpty())return emptyMap()
+        val n=limit.coerceIn(1,allowed.size)
+        send("setoption name MultiPV value "+n)
+        send("position fen "+fen)
+        val scores=mutableMapOf<Move,Pair<Int,Int>>()
+        val suffix=if(preferred.isEmpty())"" else " searchmoves "+allowed.joinToString(" "){moveKey(it)}
+        try{
+            send("go nodes "+nodes.coerceIn(200,30000)+suffix)
+            until(5000){line->
+                if(line.startsWith("info ")&&!line.contains("lowerbound")&&!line.contains("upperbound")){
+                    val pv=Regex("""\bpv\s+([a-h][1-8][a-h][1-8][qrbn]?)""").find(line)?.groupValues?.get(1)
+                    val m=pv?.let{byUci[it]}
+                    val score=Regex("""\bscore (cp|mate) (-?\d+)""").find(line)
+                    val depth=Regex("""\bdepth (\d+)""").find(line)?.groupValues?.get(1)?.toIntOrNull()?:0
+                    if(m!=null&&score!=null&&depth>=(scores[m]?.first?:-1)){
+                        val v=score.groupValues[2].toInt()
+                        scores[m]=depth to if(score.groupValues[1]=="cp")v.coerceIn(-3000,3000) else if(v>=0)3000 else -3000
+                    }
+                }
+                line.startsWith("bestmove ")
+            }
+        }finally{send("setoption name MultiPV value 1")}
+        return scores.mapValues{it.value.second}
     }
     override fun close(){
         runCatching{send("quit")};runCatching{output.close()};process.destroy()
