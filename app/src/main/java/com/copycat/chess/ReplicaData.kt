@@ -29,7 +29,7 @@ internal fun profileKey(name:String)=name.lowercase(Locale.ROOT)
 internal fun positionKey(fen:String)=fen.split(' ').take(3).joinToString(" ")
 internal fun moveKey(m:Move)=m.from.name.lowercase()+m.to.name.lowercase()+
     (if(m.promotion==Piece.NONE) "" else when(m.promotion.kind()){"KNIGHT"->"n";"BISHOP"->"b";"ROOK"->"r";else->"q"})
-internal data class ArchiveGame(val id:String,val pgn:String,val seconds:Int,val end:Long,val white:Boolean,val rating:Int,val opponentRating:Int=rating)
+internal data class ArchiveGame(val id:String,val pgn:String,val seconds:Int,val end:Long,val white:Boolean,val rating:Int,val opponentRating:Int=rating,val resultScore:Double?=null,val rated:Boolean=true)
 internal data class Ply(val san:String,var clock:Double?=null)
 internal fun clockSeconds(s:String):Double?{
     val p=s.split(':').map{it.toDoubleOrNull()?:return null}
@@ -82,11 +82,19 @@ internal class StyleBucket(val seconds:Int){
     val traits=mutableMapOf<String,Double>()
     val opportunities=mutableMapOf<String,Double>()
     val losses=mutableMapOf<String,MutableList<Int>>()
+    val contextualLosses=mutableMapOf<String,MutableList<Int>>()
+    val performanceGames=mutableListOf<Pair<Int,Double>>()
+    val moveTimeByPosition=mutableMapOf<String,MutableList<Double>>()
+    var skillSamples=0
+    var skillLoss=0.0
+    var predictedLoss=0.0
     var tested=0
     var hits=0
     var baselineHits=0
     val times=mutableMapOf<String,MutableList<Double>>()
     val rating:Int? get()=if(recentRatings.isNotEmpty())recentRatings.sorted()[recentRatings.size/2] else if(latestRating>0)latestRating else if(ratingWeight>0)(ratingSum/ratingWeight).roundToInt() else null
+    val performanceRating:Int? get()=estimatePerformance(performanceGames,rating)
+    val conditioningRating:Int? get()=performanceRating?:rating
     fun timeKey(remaining:Double,ply:Int):String {
         val part=when{remaining<5->0;remaining<15->1;remaining<seconds*.25->2;else->3}
         return "$part:"+(if(ply<16)0 else if(ply<60)1 else 2)
@@ -100,6 +108,7 @@ internal class StyleBucket(val seconds:Int){
         val board=Board()
         val observations=mutableListOf<Triple<String,String,String>>()
         val durations=mutableListOf<Pair<String,Double>>()
+        val openingDurations=mutableListOf<Pair<String,Double>>()
         val offered=mutableListOf<String>()
         var prev:Double?=seconds.toDouble()
         val weight=2.0.pow(-((newest-game.end).coerceAtLeast(0)/86400.0)/21.0)
@@ -112,13 +121,19 @@ internal class StyleBucket(val seconds:Int){
                 observations.add(Triple(if(i<60)positionKey(board.fen) else "",moveKey(m),trait(board,m,i,phase)))
                 val left=tokens[i].clock
                 val p=prev
-                if(p!=null&&left!=null&&left<=p+.15&&left>=0)durations.add(timeKey(p,i) to (p-left).coerceAtLeast(.05))
+                if(p!=null&&left!=null&&left<=p+.15&&left>=0){
+                    val duration=(p-left).coerceAtLeast(.05)
+                    durations.add(timeKey(p,i) to duration)
+                    if(i<40)openingDurations.add(positionKey(board.fen) to duration)
+                }
                 prev=left
             }
             if(!board.doMove(m))return false
         }
         games++;plies+=observations.size
         if(game.rating>0){ratingSum+=game.rating*weight;ratingWeight+=weight;if(game.end>=latestDate){latestDate=game.end;latestRating=game.rating};if(recentRatings.size<15)recentRatings.add(game.rating)}
+        if(game.rated&&game.opponentRating>0&&game.resultScore!=null&&performanceGames.size<60)performanceGames.add(game.opponentRating to game.resultScore)
+        if(weight>=.25)for((key,d) in openingDurations){val v=moveTimeByPosition.getOrPut(key){mutableListOf()};if(v.size<40)v.add(d)}
         for((pos,m,t) in observations){
             if(pos.isNotEmpty()){val b=book.getOrPut(pos){mutableMapOf()};b[m]=(b[m]?:0.0)+weight}
             traits[t]=(traits[t]?:0.0)+weight
@@ -133,6 +148,10 @@ internal class StyleBucket(val seconds:Int){
         .put("times",JSONObject(times.mapValues{JSONArray(it.value)}))
         .put("opportunities",JSONObject(opportunities)).put("losses",JSONObject(losses.mapValues{JSONArray(it.value)}))
         .put("tested",tested).put("hits",hits).put("baselineHits",baselineHits)
+        .put("contextualLosses",JSONObject(contextualLosses.mapValues{JSONArray(it.value)}))
+        .put("performanceGames",JSONArray(performanceGames.map{JSONArray(listOf(it.first,it.second))}))
+        .put("moveTimeByPosition",JSONObject(moveTimeByPosition.mapValues{JSONArray(it.value)}))
+        .put("skillSamples",skillSamples).put("skillLoss",skillLoss).put("predictedLoss",predictedLoss)
     companion object{
         fun fromJson(j:JSONObject):StyleBucket{
             val b=StyleBucket(j.getInt("seconds"));b.games=j.optInt("games");b.plies=j.optInt("plies")
@@ -145,6 +164,10 @@ internal class StyleBucket(val seconds:Int){
             j.optJSONObject("times")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.times[k]=(0 until a.length()).map{a.getDouble(it)}.toMutableList()}}
             j.optJSONObject("opportunities")?.let{o->o.keys().forEach{k->b.opportunities[k]=o.getDouble(k)}}
             j.optJSONObject("losses")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.losses[k]=(0 until a.length()).map{a.getInt(it)}.toMutableList()}}
+            j.optJSONObject("contextualLosses")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.contextualLosses[k]=(0 until a.length()).map{a.getInt(it)}.toMutableList()}}
+            j.optJSONArray("performanceGames")?.let{a->for(i in 0 until a.length()){val row=a.getJSONArray(i);b.performanceGames.add(row.getInt(0) to row.getDouble(1))}}
+            j.optJSONObject("moveTimeByPosition")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.moveTimeByPosition[k]=(0 until a.length()).map{a.getDouble(it)}.toMutableList()}}
+            b.skillSamples=j.optInt("skillSamples");b.skillLoss=j.optDouble("skillLoss",0.0);b.predictedLoss=j.optDouble("predictedLoss",0.0)
             b.tested=j.optInt("tested");b.hits=j.optInt("hits");b.baselineHits=j.optInt("baselineHits")
             return b
         }
@@ -191,11 +214,12 @@ internal fun StyleBucket.personalPolicy(board:Board,legal:List<Move>,ply:Int,bas
     return legal.associateWith{m->(1-blend)*weighted.getValue(m)/total+
         if(count>0)blend*counts.getValue(m)/count else 0.0}
 }
-internal fun StyleBucket.delayMs(remaining:Long,ply:Int):Long{
+internal fun StyleBucket.delayMs(remaining:Long,ply:Int,fen:String?=null):Long{
     val key=timeKey(remaining/1000.0,ply)
     val samples=times[key].orEmpty()
     val nearby=times.filterKeys{it.substringBefore(':')==key.substringBefore(':')}.values.flatten()
-    val pool=if(samples.size>=4)samples else if(nearby.size>=4)nearby else emptyList()
+    val exact=fen?.let{moveTimeByPosition[positionKey(it)]}.orEmpty()
+    val pool=if(exact.size>=4&&remaining>seconds*250L)exact else if(samples.size>=4)samples else if(nearby.size>=4)nearby else emptyList()
     val sorted=pool.sorted()
     val estimate=if(sorted.isNotEmpty())sorted[(Random.nextDouble(.05,.90)*(sorted.size-1)).roundToInt()]
         else if(ply<12) min(seconds/100.0,remaining/1000.0/24) else min(seconds/45.0,remaining/1000.0/18)
@@ -227,7 +251,7 @@ internal fun StyleBucket.validate(game:ArchiveGame,engine:MaiaEngine?){
         val legal=board.legalMoves()
         if(actual !in legal)return
         if(engine!=null&&(board.sideToMove==Side.WHITE)==game.white&&ply%4<2&&tested<240){
-            val base=engine.policy(history.takeLast(8),legal,rating?:800,game.opponentRating.takeIf{it>0}?:800)
+            val base=engine.policy(history.takeLast(8),legal,conditioningRating?:800,game.opponentRating.takeIf{it>0}?:800)
             val adjusted=personalPolicy(board,legal,ply,base)
             val predicted=adjusted.maxByOrNull{it.value}?.key
             tested++;if(predicted==actual)hits++
@@ -237,16 +261,60 @@ internal fun StyleBucket.validate(game:ArchiveGame,engine:MaiaEngine?){
         history.add(board.fen)
     }
 }
+internal fun pressureBand(remaining:Double,seconds:Int)=when{
+    remaining<=5.0->"critical"
+    remaining<=seconds*.20->"low"
+    else->"normal"
+}
+internal fun advantageBand(best:Int)=when{
+    best>=250->"winning"
+    best<=-250->"losing"
+    else->"balanced"
+}
+internal fun skillContext(phase:String,remaining:Double,seconds:Int,best:Int)=
+    phase+":"+pressureBand(remaining,seconds)+":"+advantageBand(best)
+
+// Regularized performance rating from actual rated game results, not a bot Elo test.
+internal fun estimatePerformance(games:List<Pair<Int,Double>>,anchor:Int?):Int?{
+    val valid=games.filter{it.first in 100..3500&&it.second in 0.0..1.0}
+    if(valid.size<12)return null
+    val center=anchor?:valid.map{it.first}.sorted()[valid.size/2]
+    var low=100.0;var high=3200.0
+    repeat(30){
+        val mid=(low+high)/2
+        var residual=0.0
+        for((opp,score) in valid)residual+=score-1/(1+10.0.pow((opp-mid)/400))
+        // Eight pseudo-games anchor a small sample near recent public rating.
+        residual+=8*(.5-1/(1+10.0.pow((center-mid)/400)))
+        if(residual>0)low=mid else high=mid
+    }
+    return (((low+high)/2)/10).roundToInt()*10
+}
 internal fun StyleBucket.observeLosses(game:ArchiveGame,sf:Stockfish,limit:Int){
     val moves=parsedGame(game)?:return
+    val clocks=mainLine(game.pgn)
     val board=Board()
+    var remaining=seconds.toDouble()
+    // Interleave positions across phases instead of exhausting the budget in the opening.
+    var sampled=0
     for((ply,m) in moves.withIndex()){
         val legal=board.legalMoves()
         if(m !in legal)return
-        if((board.sideToMove==Side.WHITE)==game.white&&legal.size>1&&ply%4==(if(game.white)0 else 1)&&losses.values.sumOf{it.size}<limit){
-            val best=sf.evaluate(board.fen,3500)
-            val played=sf.evaluate(board.fen,3500,moveKey(m))
-            if(best!=null&&played!=null)losses.getOrPut(phaseKey(board,ply)){mutableListOf()}.add((best-played).coerceIn(0,3000))
+        if((board.sideToMove==Side.WHITE)==game.white){
+            val phase=phaseKey(board,ply)
+            val rare=phase.startsWith("mate_")||phase=="pawn_end"
+            if(legal.size>1&&(rare||ply%6==(if(game.white)0 else 1))&&sampled<24&&losses.values.sumOf{it.size}<limit){
+                val scores=sf.candidates(board.fen,legal,5500,4)
+                val best=scores.values.maxOrNull()
+                val played=scores[m]?:sf.evaluate(board.fen,3500,moveKey(m))
+                if(best!=null&&played!=null){
+                    val loss=(best-played).coerceIn(0,3000)
+                    losses.getOrPut(phase){mutableListOf()}.add(loss)
+                    contextualLosses.getOrPut(skillContext(phase,remaining,seconds,best)){mutableListOf()}.add(loss)
+                    sampled++
+                }
+            }
+            remaining=clocks.getOrNull(ply)?.clock?:remaining
         }
         if(!board.doMove(m))return
     }
