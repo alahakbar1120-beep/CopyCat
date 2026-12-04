@@ -116,7 +116,7 @@ private class BoardAudio(context:Context){
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
-    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else style?.rating,if(human==Side.BLACK)elo else style?.rating)}
+    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else style?.conditioningRating,if(human==Side.BLACK)elo else style?.conditioningRating)}
     val audio=remember {BoardAudio(context.applicationContext)}
     DisposableEffect(audio){onDispose{audio.release()}}
     var clockTick by remember {mutableLongStateOf(android.os.SystemClock.elapsedRealtime())}
@@ -138,13 +138,13 @@ private class BoardAudio(context:Context){
                 val legal=match.legal.toList()
                 val known=ReplicaOpponent.bookMove(history.last(),legal,expected,style)
                 val policy=if(known==null&&engine!=null&&!inferenceFailed)try{
-                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo)}
+                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.conditioningRating?:800,elo)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){inferenceFailed=true;null}
                 else null
                 val remaining=match.time(match.turn)
                 val move=known?:withContext(Dispatchers.Default){
-                    ReplicaOpponent.choose(history.last(),legal,expected,style,policy,evaluator,remaining)
+                    ReplicaOpponent.choose(history.last(),legal,expected,style,policy,evaluator,remaining,(target-(android.os.SystemClock.elapsedRealtime()-start)).coerceAtLeast(25))
                 }
                 delay((target-(android.os.SystemClock.elapsedRealtime()-start)).coerceAtLeast(0))
                 match.applyBotMove(expected,move)
@@ -164,9 +164,9 @@ private class BoardAudio(context:Context){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={if(finished)onBack() else leave=true}){Icon(Icons.Rounded.ArrowBack,"Back")}
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
-                Text(if(engine!=null&&!inferenceFailed)"Maia + analysis" else if(evaluator!=null)"Engine + style" else "Local tactics + style",fontSize=12.sp,color=Color.Gray)
+                Text(if(engine!=null&&!inferenceFailed&&evaluator!=null)"Hybrid replica" else if(engine!=null&&!inferenceFailed)"Maia + local tactics" else if(evaluator!=null)"Engine + style" else "Local tactics · limited",fontSize=12.sp,color=Color.Gray)
             }
-            ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
+            ClockRow("$opponent ("+(style?.conditioningRating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
             if(!landscape)BoardCanvas(match,Modifier.size(boardSize),pieceSet,boardTheme)
             ClockRow("$player ($elo)",avatar,match.time(human,clockTick),match.turn==human&&!finished,avatarView)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -205,8 +205,8 @@ private class BoardAudio(context:Context){
 
 @Composable private fun BoardCanvas(match:Match,modifier:Modifier,pieceSet:String,boardTheme:String){
     val context=LocalContext.current
-    val bitmaps by produceState<Map<Piece,Bitmap>>(emptyMap(),pieceSet){
-        value=emptyMap()
+    var bitmaps by remember(pieceSet){mutableStateOf<Map<Piece,Bitmap>>(emptyMap())}
+    LaunchedEffect(pieceSet){
         val loaded=withContext(Dispatchers.IO){
             Piece.values().filter{it!=Piece.NONE}.mapNotNull{p->
                 val prefix=if(p.belongs(Side.WHITE))"w" else "b"
@@ -215,7 +215,7 @@ private class BoardAudio(context:Context){
                 runCatching{context.assets.open(asset).use{BitmapFactory.decodeStream(it)}}.getOrNull()?.let{p to it}
             }.toMap()
         }
-        value=loaded
+        bitmaps=loaded
     }
     val (lightSquare,darkSquare)=when(boardTheme){
         "Icy Sea"->Color(0xFFDDEAF2) to Color(0xFF7398AE)
