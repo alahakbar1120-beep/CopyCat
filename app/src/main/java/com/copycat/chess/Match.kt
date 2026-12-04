@@ -150,6 +150,8 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         val plan=botPlan;botPlan=null
         if(finished||myTurn||revision!=expected||plan?.first!=expected)return false
         val move=legal.find{it==plan.second}?:return false
+        // Do not execute a speculative recapture if the opponent did not leave a capture.
+        if(!board.getPiece(move.to).belongs(human))return false
         if(!chargePremove())return true
         play(move,false)
         return true
@@ -158,7 +160,7 @@ internal class Match(val seconds:Int,val human:Side,val whiteName:String,val bla
         if(finished||myTurn||revision!=expected)return
         if(move!=null&&move in legal)play(move,false)
     }
-    fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
+    fun botDelay(style:StyleBucket?):Long=style?.delayMs(time(turn),moves.size,board.fen) ?: when(seconds){60->400L;180->850L;300->1200L;else->1800L}
     fun botMove(expectedRevision:Int,style:StyleBucket?=null,policy:Map<Move,Double>?=null){
         if(finished||myTurn||revision!=expectedRevision)return
         if(style!=null&&style.games>0){style.choose(board,legal,moves.size,policy)?.let{play(it,false);return}}
