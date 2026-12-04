@@ -62,6 +62,23 @@ internal object ReplicaOpponent {
         val max=known.values.maxOrNull()?:0.0
         return weightedMove(known.filterValues{it>=max*.12})
     }
+    fun sampleLoss(samples:List<Int>,rating:Int):Int{
+        if(samples.size>=12)return samples.random().coerceIn(0,3000)
+        val scale=(180-(rating-400)/14).coerceIn(40,200)
+        return when(Random.nextInt(100)){in 0..45->0;in 46..78->scale;in 79..93->scale*2;else->scale*4}
+    }
+    fun lossMatchedPolicy(scores:Map<Move,Int>,prior:Map<Move,Double>,targetLoss:Int,hasMaia:Boolean):Map<Move,Double>{
+        val best=scores.values.maxOrNull()?:return emptyMap()
+        val tolerance=(30+targetLoss*.22).coerceIn(30.0,180.0)
+        val distances=scores.mapValues{(_,v)->abs((best-v).coerceAtLeast(0)-targetLoss)}
+        val nearest=distances.values.minOrNull()?:0
+        return scores.mapValues{(m,_)->
+            val quality=exp(-(distances.getValue(m)-nearest)/tolerance)
+            val preference=if(hasMaia)(prior[m]?:0.0).coerceAtLeast(.0005).pow(.55)
+                else (prior[m]?:1.0).coerceAtLeast(.0005).pow(.3)
+            quality*preference
+        }
+    }
     fun choose(fen:String,legal:List<Move>,ply:Int,style:StyleBucket?,maia:Map<Move,Double>?,sf:Stockfish?,remaining:Long,targetMs:Long=500):Move?{
         if(legal.isEmpty())return null
         if(legal.size==1)return legal.first()
@@ -72,43 +89,37 @@ internal object ReplicaOpponent {
         val phase=phaseKey(board,ply)
         val rating=style?.conditioningRating?:800
         val targetBudget=(targetMs*.60).toInt().coerceIn(25,700)
-        val preferred=prior.entries.sortedByDescending{it.value}.take(5).map{it.key}
-        var scores:Map<Move,Int> = emptyMap()
-        if(sf!=null){
-            val nodes=when{
-                remaining<1500->600
-                remaining<5000->1400
-                (style?.seconds?:60)<=60->2500
-                (style?.seconds?:60)<=180->4500
-                else->7500
-            }
-            scores=runCatching{
+        val preferred=prior.entries.sortedByDescending{it.value}.take(8).map{it.key}
+        // Include weak as well as strong candidates; a top-five-only search systematically
+        // removes the original player's errors and produces a much stronger opponent.
+        val tactical=tacticalScores(fen,legal)
+        var scores=tactical
+        if(sf!=null&&remaining>1500&&targetMs>=180){
+            val nodes=when{remaining<5000->1800;(style?.seconds?:60)<=60->3500;else->6500}
+            val evaluated=runCatching{
                 val first=sf.candidates(fen,legal,nodes,5,timeLimitMs=targetBudget)
-                val candidates=(first.keys+preferred).distinct()
-                if(candidates.size>first.size&&remaining>=4000&&targetMs>=700)sf.candidates(fen,legal,nodes,candidates.size,candidates,timeLimitMs=targetBudget/2).ifEmpty{first}
+                val ordered=tactical.entries.sortedByDescending{it.value}
+                val spread=listOf(0,.25,.5,.75,1.0).map{q->ordered[(q*ordered.lastIndex).roundToInt()].key}
+                val candidates=(first.keys+preferred+spread).distinct()
+                if(first.isNotEmpty()&&targetMs>=500)
+                    sf.candidates(fen,legal,nodes,candidates.size,candidates,timeLimitMs=targetBudget).ifEmpty{first}
                 else first
             }.getOrDefault(emptyMap())
+            // Keep all legal moves available; normalize the cheaper scores to the engine
+            // scale using the median discrepancy on moves evaluated by both.
+            if(evaluated.isNotEmpty()){
+                val shifts=evaluated.mapNotNull{(m,v)->tactical[m]?.let{v-it}}.sorted()
+                val shift=shifts.getOrElse(shifts.size/2){0}
+                val top=evaluated.values.maxOrNull()!!
+                scores=tactical.mapValues{(m,v)->evaluated[m]?: (v+shift).coerceAtMost(top-10)}
+            }
         }
-        if(scores.isEmpty())scores=tacticalScores(fen,legal)
         val best=scores.values.maxOrNull()?:return prior.maxByOrNull{it.value}?.key?:legal.first()
-        // Condition the error magnitude on position type, clock pressure and advantage.
         val contextual=style?.let{it.contextualLosses[skillContext(phase,remaining/1000.0,it.seconds,best)]}.orEmpty()
         val phaseSamples=style?.losses?.get(phase).orEmpty()
-        val samples=(if(contextual.size>=8)contextual else if(phaseSamples.size>=12)phaseSamples else style?.losses?.values?.flatten().orEmpty()).sorted()
-        val targetLoss=if(samples.size>=12)samples[(samples.lastIndex*Random.nextDouble(.05,.93)).roundToInt()].coerceIn(0,500)
-            else (105-(rating-400)/14).coerceIn(20,100)
-        val tolerance=(35+targetLoss*.55).coerceIn(35.0,170.0)
-        val ceiling=(targetLoss+tolerance).coerceIn(45.0,550.0)
-        val candidates=scores.filterValues{best-it<=ceiling&&(best<2500||it>=2500||targetLoss>=300)}.ifEmpty{scores.filterValues{it==best}}
-        val weights=candidates.mapValues{(move,cp)->
-            val loss=(best-cp).coerceAtLeast(0)
-            val quality=exp(-abs(loss-targetLoss)/tolerance)
-            val preference=if(base!=null) (prior[move]?:0.0).coerceAtLeast(.002).pow(.85)
-                else (prior[move]?:1.0).coerceAtLeast(.002).pow(.45)
-            // When a forced mate is available, prefer the learned quality distribution but never
-            // turn a short mate into an arbitrary non-mating move with a tiny score difference.
-            quality*preference
-        }
+        val samples=if(contextual.size>=8)contextual else if(phaseSamples.size>=12)phaseSamples else style?.losses?.values?.flatten().orEmpty()
+        val targetLoss=sampleLoss(samples,rating)
+        val weights=lossMatchedPolicy(scores,prior,targetLoss,base!=null)
         return weightedMove(weights)?:scores.maxByOrNull{it.value}?.key
     }
 }
