@@ -51,21 +51,22 @@ internal object ReplicaOpponent {
             worst
         }
     }
+    fun bookMove(fen:String,legal:List<Move>,ply:Int,style:StyleBucket?):Move?{
+        if(ply>=60||style==null)return null
+        val key=positionKey(fen)
+        val direct=style.book[key].orEmpty()
+        val shared=style.sharedBook[key].orEmpty()
+        val historical=if(direct.isNotEmpty())direct else shared
+        val known=legal.mapNotNull{m->historical[moveKey(m)]?.takeIf{it>0.0}?.let{m to it}}.toMap()
+        if(known.isEmpty()||(direct.isEmpty()&&known.values.sum()<.5))return null
+        val max=known.values.maxOrNull()?:0.0
+        return weightedMove(known.filterValues{it>=max*.12})
+    }
     fun choose(fen:String,legal:List<Move>,ply:Int,style:StyleBucket?,maia:Map<Move,Double>?,sf:Stockfish?,remaining:Long):Move?{
         if(legal.isEmpty())return null
         if(legal.size==1)return legal.first()
+        bookMove(fen,legal,ply,style)?.let{return it}
         val board=Board().apply{loadFromFen(fen)}
-        val key=positionKey(fen)
-        val direct=style?.book?.get(key).orEmpty()
-        val shared=style?.sharedBook?.get(key).orEmpty()
-        val historical=if(direct.isNotEmpty())direct else shared
-        val known=legal.mapNotNull{m->historical[moveKey(m)]?.takeIf{it>0.0}?.let{m to it}}.toMap()
-        // When actual moves have been observed, follow those moves instead of a generic opening.
-        if(known.isNotEmpty()&&(direct.isNotEmpty()||known.values.sum()>=.5)&&ply<60){
-            val max=known.values.maxOrNull()?:0.0
-            val preferred=known.filterValues{it>=max*.12}
-            return weightedMove(preferred)
-        }
         val base=if(maia!=null&&maia.isNotEmpty())maia else null
         val prior=style?.personalPolicy(board,legal,ply,base)?:base.orEmpty()
         val phase=phaseKey(board,ply)
