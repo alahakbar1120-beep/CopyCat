@@ -161,10 +161,11 @@ internal data class ReplicaStyle(val name:String,val buckets:Map<Int,StyleBucket
     }
 }
 internal fun weightedMove(weights:Map<Move,Double>):Move?{
-    if(weights.isEmpty())return null
-    var point=Random.nextDouble()*weights.values.sum()
-    for((m,w) in weights){point-=w;if(point<=0)return m}
-    return weights.keys.last()
+    val valid=weights.filterValues{it.isFinite()&&it>0.0}
+    if(valid.isEmpty())return null
+    var point=Random.nextDouble()*valid.values.sum()
+    for((m,w) in valid){point-=w;if(point<=0)return m}
+    return valid.keys.last()
 }
 internal fun StyleBucket.choose(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Move?{
     val openings=book[positionKey(board.fen)]
