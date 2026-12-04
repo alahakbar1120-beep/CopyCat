@@ -134,7 +134,7 @@ private class BoardAudio(context:Context){
                 val history=match.engineHistory()
                 val legal=match.legal.toList()
                 val policy=if(engine!=null&&!inferenceFailed)try{
-                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo,target/1000.0)}
+                    withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){inferenceFailed=true;null}
                 else null
@@ -198,7 +198,8 @@ private class BoardAudio(context:Context){
 @Composable private fun BoardCanvas(match:Match,modifier:Modifier,pieceSet:String,boardTheme:String){
     val context=LocalContext.current
     val bitmaps by produceState<Map<Piece,Bitmap>>(emptyMap(),pieceSet){
-        value=withContext(Dispatchers.IO){
+        value=emptyMap()
+        val loaded=withContext(Dispatchers.IO){
             Piece.values().filter{it!=Piece.NONE}.mapNotNull{p->
                 val prefix=if(p.belongs(Side.WHITE))"w" else "b"
                 val suffix=if(p.kind()=="KNIGHT")"N" else p.kind().take(1)
@@ -206,6 +207,7 @@ private class BoardAudio(context:Context){
                 runCatching{context.assets.open(asset).use{BitmapFactory.decodeStream(it)}}.getOrNull()?.let{p to it}
             }.toMap()
         }
+        value=loaded
     }
     val (lightSquare,darkSquare)=when(boardTheme){
         "Icy Sea"->Color(0xFFDDEAF2) to Color(0xFF7398AE)
