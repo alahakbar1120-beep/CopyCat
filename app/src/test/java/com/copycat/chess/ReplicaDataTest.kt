@@ -32,4 +32,17 @@ class ReplicaDataTest {
         assertEquals(12*64+28,MaiaEngine.index(Move(Square.E7,Square.E5),Side.BLACK))
         assertEquals(4096+((4*8+4)*4),MaiaEngine.index(Move(Square.E7,Square.E8,Piece.WHITE_QUEEN),Side.WHITE))
     }
+    @Test fun personalPolicyIsNormalizedAndUsesOpeningEvidence(){
+        val board=Board()
+        val legal=board.legalMoves()
+        val style=StyleBucket(60)
+        val chosen=Move(Square.E2,Square.E4)
+        style.book[positionKey(board.fen)]=mutableMapOf("e2e4" to 12.0)
+        val result=style.personalPolicy(board,legal,0,legal.associateWith{1.0/legal.size})
+        assertEquals(1.0,result.values.sum(),0.000001)
+        assertEquals(chosen,result.maxByOrNull{it.value}?.key)
+    }
+    @Test fun zeroWeightCannotProduceMove(){
+        assertNull(weightedMove(mapOf(Move(Square.E2,Square.E4) to 0.0)))
+    }
 }
