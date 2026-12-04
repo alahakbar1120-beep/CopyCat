@@ -93,23 +93,26 @@ private class BoardAudio(context:Context){
     val frozenStyle=remember{style}
     var ready by remember{mutableStateOf(false)}
     var engine by remember{mutableStateOf<MaiaEngine?>(null)}
+    var evaluator by remember{mutableStateOf<Stockfish?>(null)}
     LaunchedEffect(Unit){
         var opened:MaiaEngine?=null
+        var fish:Stockfish?=null
         try{
             if(MaiaEngine.file(context).exists()){
                 opened=withContext(Dispatchers.IO){runCatching{MaiaEngine.open(context)}.getOrNull()}
             }
-            engine=opened;ready=true
+            fish=withContext(Dispatchers.IO){runCatching{Stockfish.open(context)}.getOrNull()}
+            engine=opened;evaluator=fish;ready=true
             awaitCancellation()
-        }finally{withContext(NonCancellable+Dispatchers.IO){opened?.close()}}
+        }finally{withContext(NonCancellable+Dispatchers.IO){opened?.close();fish?.close()}}
     }
     if(!ready){
         Box(Modifier.fillMaxSize().background(dark),contentAlignment=Alignment.Center){Column(horizontalAlignment=Alignment.CenterHorizontally){CircularProgressIndicator(color=green);Spacer(Modifier.height(16.dp));Text("Preparing opponent")}}
         androidx.activity.compose.BackHandler{onBack()}
-    }else BoardGameContent(opponent,seconds,control,side,player,elo,avatar,sound,frozenStyle,engine,opponentAvatar,pieceSet,boardTheme,avatarView,onFinished,onBack)
+    }else BoardGameContent(opponent,seconds,control,side,player,elo,avatar,sound,frozenStyle,engine,evaluator,opponentAvatar,pieceSet,boardTheme,avatarView,onFinished,onBack)
 }
 
-@Composable private fun BoardGameContent(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,engine:MaiaEngine?,opponentAvatar:String,pieceSet:String,boardTheme:String,
+@Composable private fun BoardGameContent(opponent:String,seconds:Int,control:String,side:String,player:String,elo:Int,avatar:String,sound:Boolean,style:StyleBucket?,engine:MaiaEngine?,evaluator:Stockfish?,opponentAvatar:String,pieceSet:String,boardTheme:String,
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
@@ -138,8 +141,12 @@ private class BoardAudio(context:Context){
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){inferenceFailed=true;null}
                 else null
+                val remaining=match.time(match.turn)
+                val move=withContext(Dispatchers.Default){
+                    ReplicaOpponent.choose(history.last(),legal,expected,style,policy,evaluator,remaining)
+                }
                 delay((target-(android.os.SystemClock.elapsedRealtime()-start)).coerceAtLeast(0))
-                match.botMove(expected,style,policy)
+                match.applyBotMove(expected,move)
             }
             else if(match.queued.isNotEmpty()){delay(16);match.executePremove()}
             else { delay(80);match.prepareBotPremove(expected,style) }
@@ -156,7 +163,7 @@ private class BoardAudio(context:Context){
             Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){
                 IconButton(onClick={if(finished)onBack() else leave=true}){Icon(Icons.Rounded.ArrowBack,"Back")}
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
-                Text(if(engine!=null&&!inferenceFailed)"Maia preview" else if((style?.games?:0)>0)"Statistical fallback" else "Practice bot",fontSize=12.sp,color=Color.Gray)
+                Text(if(engine!=null&&!inferenceFailed)"Maia + analysis" else if(evaluator!=null)"Engine + style" else "Local tactics + style",fontSize=12.sp,color=Color.Gray)
             }
             ClockRow("$opponent ("+(style?.rating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
             if(!landscape)BoardCanvas(match,Modifier.size(boardSize),pieceSet,boardTheme)
