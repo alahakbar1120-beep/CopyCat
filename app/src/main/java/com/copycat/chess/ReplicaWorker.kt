@@ -52,7 +52,14 @@ internal class ChessArchive {
                 if(pgn.isBlank()||pgn.contains("[SetUp \"1\"]")||pgn.contains("[FEN "))continue
                 val id=g.optString("uuid").ifBlank{g.optString("url")}
                 if(id.isBlank())continue
-                found[id]=ArchiveGame(id,pgn,tc,g.optLong("end_time"),white,(if(white)w else b).optInt("rating"),(if(white)b else w).optInt("rating"))
+                val own=if(white)w else b
+                val result=when(own.optString("result")){
+                    "win"->1.0
+                    "agreed","repetition","stalemate","insufficient","50move","timevsinsufficient"->.5
+                    "checkmated","timeout","resigned","abandoned","lose"->0.0
+                    else->null
+                }
+                found[id]=ArchiveGame(id,pgn,tc,g.optLong("end_time"),white,own.optInt("rating"),(if(white)b else w).optInt("rating"),result,g.optBoolean("rated",false))
             }
             if(found.size>=count)break
         }
@@ -141,7 +148,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
                     val sample=games.groupBy{it.seconds}.values.flatMap{it.take(30)}
                     for((i,g) in sample.withIndex()){
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        buckets.getValue(g.seconds).observeLosses(g,sf,320)
+                        buckets.getValue(g.seconds).observeLosses(g,sf,420)
                         setProgress(workDataOf("stage" to "Measuring errors","done" to i+1,"total" to sample.size))
                     }
                 }
@@ -158,9 +165,10 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
                 val trained=buckets.getValue(control)
                 b.tested=trained.tested;b.hits=trained.hits;b.baselineHits=trained.baselineHits
                 b.losses.putAll(trained.losses)
+                b.contextualLosses.putAll(trained.contextualLosses)
             }
             mergeOpeningEvidence(finalBuckets.values)
-            val style=ReplicaStyle(name,finalBuckets,cacheAvatar(name,avatar),schema=2)
+            val style=ReplicaStyle(name,finalBuckets,cacheAvatar(name,avatar),schema=3)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
             Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError))
