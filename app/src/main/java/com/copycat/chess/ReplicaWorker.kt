@@ -111,6 +111,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
     override suspend fun doWork():Result=withContext(Dispatchers.IO){
         val name=inputData.getString("name")?:return@withContext Result.failure()
         val count=inputData.getInt("count",100).coerceIn(20,500)
+        val deep=inputData.getBoolean("deep",false)
         try{
             try{setForeground(foreground())}catch(e:kotlinx.coroutines.CancellationException){throw e}catch(_:Exception){/* OS may disallow foreground work; ordinary worker is the fallback. */}
             val start=System.currentTimeMillis()
@@ -119,7 +120,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             val buckets=supportedControls.associateWith{StyleBucket(it)}
             val newestByControl=games.groupBy{it.seconds}.mapValues{(_,g)->g.maxOf{it.end}}
             // Newest games per control are held out, not used to fit the validation profile.
-            val held=games.groupBy{it.seconds}.values.flatMap{g->if(g.size>=10)g.take((g.size/5).coerceAtMost(8)) else emptyList()}
+            val held=games.groupBy{it.seconds}.values.flatMap{g->if(g.size>=10)g.take((g.size/5).coerceAtMost(if(deep)16 else 8)) else emptyList()}
             val holdIds=held.map{it.id}.toSet()
             val training=games.filterNot{it.id in holdIds}
             for((i,g) in training.withIndex()){
@@ -145,10 +146,10 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             // Only sample recent games; full-depth evaluation of all positions is too slow.
             val sfReady=try{
                 Stockfish.open(applicationContext).use{sf->
-                    val sample=games.groupBy{it.seconds}.values.flatMap{it.take(30)}
+                    val sample=games.groupBy{it.seconds}.values.flatMap{it.take(if(deep)100 else 30)}
                     for((i,g) in sample.withIndex()){
                         kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        buckets.getValue(g.seconds).observeLosses(g,sf,420)
+                        buckets.getValue(g.seconds).observeLosses(g,sf,if(deep)1200 else 420,deep)
                         setProgress(workDataOf("stage" to "Measuring errors","done" to i+1,"total" to sample.size))
                     }
                 }
@@ -168,10 +169,10 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
                 b.contextualLosses.putAll(trained.contextualLosses)
             }
             mergeOpeningEvidence(finalBuckets.values)
-            val style=ReplicaStyle(name,finalBuckets,cacheAvatar(name,avatar),schema=3)
+            val style=ReplicaStyle(name,finalBuckets,cacheAvatar(name,avatar),schema=4,deep=deep)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
-            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError))
+            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError,"deep" to deep))
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:HttpStatus){if((e.code==429||e.code>=500)&&runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"HTTP error")))}
         catch(e:IOException){if(runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"Network error")))}
@@ -179,8 +180,8 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
     }
     companion object{
         fun workName(name:String)="replica-"+profileKey(name)
-        fun enqueue(context:Context,name:String,count:Int){
-            val request=OneTimeWorkRequestBuilder<ReplicaWorker>().setInputData(workDataOf("name" to name,"count" to count))
+        fun enqueue(context:Context,name:String,count:Int,deep:Boolean=false){
+            val request=OneTimeWorkRequestBuilder<ReplicaWorker>().setInputData(workDataOf("name" to name,"count" to count,"deep" to deep))
                 .setConstraints(Constraints.Builder().setRequiredNetworkType(NetworkType.CONNECTED).build())
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL,30,java.util.concurrent.TimeUnit.SECONDS).build()
             WorkManager.getInstance(context).enqueueUniqueWork(workName(name),ExistingWorkPolicy.KEEP,request)
