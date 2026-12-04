@@ -116,7 +116,7 @@ private class BoardAudio(context:Context){
                                   avatarView:@Composable (String,String,Int)->Unit,onFinished:(String)->Unit,onBack:()->Unit){
     val context=LocalContext.current
     val human=remember {when(side){"White"->Side.WHITE;"Black"->Side.BLACK;else->if(Random.nextBoolean())Side.WHITE else Side.BLACK}}
-    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else style?.conditioningRating,if(human==Side.BLACK)elo else style?.conditioningRating)}
+    val match=remember {Match(seconds,human,if(human==Side.WHITE)player else opponent,if(human==Side.BLACK)player else opponent,if(human==Side.WHITE)elo else style?.botRating,if(human==Side.BLACK)elo else style?.botRating)}
     val audio=remember {BoardAudio(context.applicationContext)}
     DisposableEffect(audio){onDispose{audio.release()}}
     var clockTick by remember {mutableLongStateOf(android.os.SystemClock.elapsedRealtime())}
@@ -166,7 +166,7 @@ private class BoardAudio(context:Context){
                 Text(control,modifier=Modifier.weight(1f),fontWeight=FontWeight.Bold,color=green)
                 Text(if(engine!=null&&!inferenceFailed&&evaluator!=null)"Hybrid replica" else if(engine!=null&&!inferenceFailed)"Maia + local tactics" else if(evaluator!=null)"Engine + style" else "Local tactics · limited",fontSize=12.sp,color=Color.Gray)
             }
-            ClockRow("$opponent ("+(style?.conditioningRating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
+            ClockRow("$opponent ("+(style?.botRating?.toString()?:"—")+")",opponentAvatar,match.time(opposite(human),clockTick),match.turn==opposite(human)&&!finished,avatarView)
             if(!landscape)BoardCanvas(match,Modifier.size(boardSize),pieceSet,boardTheme)
             ClockRow("$player ($elo)",avatar,match.time(human,clockTick),match.turn==human&&!finished,avatarView)
             Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween,verticalAlignment=Alignment.CenterVertically){
@@ -229,6 +229,10 @@ private class BoardAudio(context:Context){
     var dragged by remember {mutableStateOf<Square?>(null)}
     var dragPiece by remember {mutableStateOf(Piece.NONE)}
     var finger by remember {mutableStateOf(Offset.Zero)}
+    var hover by remember {mutableStateOf<Square?>(null)}
+    var marks by remember {mutableStateOf<Set<Square>>(emptySet())}
+    var arrows by remember {mutableStateOf<Set<Pair<Square,Square>>>(emptySet())}
+    var preview by remember {mutableStateOf<Pair<Square,Square>?>(null)}
     val animation=remember {Animatable(1f)}
     val checkAlpha=remember{Animatable(.25f)}
     LaunchedEffect(match.checkSquare){
@@ -257,22 +261,53 @@ private class BoardAudio(context:Context){
             val down=awaitFirstDown(requireUnconsumed=false)
             val start=squareAt(down.position)
             var moved=false
+            var annotation=false
             var end=down.position
+            var pen:androidx.compose.ui.input.pointer.PointerId?=null
+            var penStart:Square?=null
             while(true){
                 val event=awaitPointerEvent()
-                val change=event.changes.firstOrNull{it.id==down.id}?:break
-                end=change.position
-                if(!change.pressed)break
+                val first=event.changes.firstOrNull{it.id==down.id}
+                val second=event.changes.firstOrNull{it.id!=down.id&&it.pressed&&pen==null}
+                if(first?.pressed==true&&second!=null){
+                    annotation=true
+                    dragged=null;dragPiece=Piece.NONE;hover=null
+                    pen=second.id;penStart=squareAt(second.position)
+                    preview=penStart?.let{it to it}
+                    second.consume();first.consume()
+                }
+                if(annotation){
+                    val change=event.changes.firstOrNull{it.id==pen}
+                    if(change!=null){
+                        val from=penStart;val to=squareAt(change.position)
+                        preview=if(from!=null&&to!=null)from to to else null
+                        change.consume()
+                        if(!change.pressed){
+                            if(from!=null&&to!=null){
+                                if(from==to)marks=if(from in marks)marks-from else marks+from
+                                else{val arrow=from to to;arrows=if(arrow in arrows)arrows-arrow else arrows+arrow}
+                            }
+                            pen=null;penStart=null;preview=null
+                        }
+                    }
+                    first?.consume()
+                    if(event.changes.none{it.pressed})break
+                    continue
+                }
+                if(first==null)break
+                end=first.position
+                if(!first.pressed)break
                 if(!moved && (end-down.position).getDistance()>viewConfiguration.touchSlop && start!=null && match.selectable(start)){
                     moved=true;match.choose(start);dragged=start;dragPiece=(if(match.myTurn)match.position else match.projected())[start]?:Piece.NONE
                 }
-                if(moved){finger=end;change.consume()}
+                if(moved){finger=end;hover=squareAt(end);first.consume()}
             }
-            if(start!=null){
+            if(!annotation&&start!=null){
+                marks=emptySet();arrows=emptySet()
                 if(moved){val target=squareAt(end);if(target!=null)match.request(start,target,true) else match.clear()}
                 else match.tap(start)
             }
-            dragged=null;dragPiece=Piece.NONE
+            dragged=null;dragPiece=Piece.NONE;hover=null;preview=null
         }
     }){
         val cell=size.width/8
@@ -309,6 +344,9 @@ private class BoardAudio(context:Context){
         match.queued.forEach{fill(it.from,Color(0x66FF5555));fill(it.to,Color(0x99FF5555))}
         match.selected?.let{fill(it,Color(0x996ABF38))}
         match.checkSquare?.let{fill(it,Color.Red.copy(alpha=checkAlpha.value))}
+        marks.forEach{fill(it,Color(0x99D83B3B))}
+        preview?.takeIf{it.first==it.second}?.let{fill(it.first,Color(0x66D83B3B))}
+        hover?.let{fill(it,Color(0x55FFFFFF));drawRect(Color(0xAAFFFFFF),top(it),Size(cell,cell),style=Stroke(cell*.045f))}
         val targets=match.targets()
         val activeMotion=match.last?.moves.orEmpty().filterNot{match.last?.dragged==true&&it==match.last?.moves?.firstOrNull()}
         val progress=animation.value
@@ -335,6 +373,26 @@ private class BoardAudio(context:Context){
                 c.nativeCanvas.drawText((r+1).toString(),cell*.06f,(i+.21f)*cell,labelPaint)
             }
         }
+        fun arrow(pair:Pair<Square,Square>,alpha:Float){
+            if(pair.first==pair.second)return
+            val a=center(pair.first);val b=center(pair.second)
+            val delta=b-a;val length=delta.getDistance()
+            if(length<=0f)return
+            val unit=delta/length
+            val normal=Offset(-unit.y,unit.x)
+            val tip=b-unit*(cell*.12f)
+            val neck=tip-unit*(cell*.28f)
+            val color=Color(0xFFE34B45).copy(alpha=alpha)
+            drawLine(color,a,neck,strokeWidth=cell*.15f,cap=androidx.compose.ui.graphics.StrokeCap.Round)
+            val head=androidx.compose.ui.graphics.Path().apply{
+                moveTo(tip.x,tip.y)
+                val left=neck+normal*(cell*.21f);val right=neck-normal*(cell*.21f)
+                lineTo(left.x,left.y);lineTo(right.x,right.y);close()
+            }
+            drawPath(head,color)
+        }
+        arrows.forEach{arrow(it,.78f)}
+        preview?.let{arrow(it,.52f)}
         if(dragged!=null){drawCircle(Color.Black.copy(alpha=.28f),cell*.44f,finger+Offset(0f,cell*.18f));piece(dragPiece,finger-Offset(0f,cell*.1f),1.2f)}
     }
 }
