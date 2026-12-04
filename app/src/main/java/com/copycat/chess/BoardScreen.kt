@@ -136,13 +136,14 @@ private class BoardAudio(context:Context){
                 val target=match.botDelay(style)
                 val history=match.engineHistory()
                 val legal=match.legal.toList()
-                val policy=if(engine!=null&&!inferenceFailed)try{
+                val known=ReplicaOpponent.bookMove(history.last(),legal,expected,style)
+                val policy=if(known==null&&engine!=null&&!inferenceFailed)try{
                     withContext(Dispatchers.Default){engine.policy(history,legal,style?.rating?:800,elo)}
                 }catch(e:kotlinx.coroutines.CancellationException){throw e}
                 catch(e:Exception){inferenceFailed=true;null}
                 else null
                 val remaining=match.time(match.turn)
-                val move=withContext(Dispatchers.Default){
+                val move=known?:withContext(Dispatchers.Default){
                     ReplicaOpponent.choose(history.last(),legal,expected,style,policy,evaluator,remaining)
                 }
                 delay((target-(android.os.SystemClock.elapsedRealtime()-start)).coerceAtLeast(0))
