@@ -49,7 +49,7 @@ private val Cream = Color(0xFFF0D9B5)
 private val Danger = Color(0xFFFF7777)
 private val Corners = RoundedCornerShape(22.dp)
 
-private data class Replica(val name: String, val requestedGames: Int)
+private data class Replica(val name: String, val requestedGames: Int, val deep:Boolean=false)
 private data class Control(val label: String, val name: String, val seconds: Int)
 private val controls = listOf(Control("1+0","Bullet",60),Control("3+0","Blitz",180),Control("5+0","Blitz",300),Control("10+0","Rapid",600))
 
@@ -85,11 +85,11 @@ private class Store(context: Context) {
     private val p=context.getSharedPreferences("copycat",Context.MODE_PRIVATE)
     fun replicas(): List<Replica> = runCatching {
         val a=JSONArray(p.getString("replicas","[]") ?: "[]")
-        (0 until a.length()).map { i -> a.getJSONObject(i).let { Replica(it.getString("name"),it.optInt("games",100).coerceIn(20,500)) } }.take(5)
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { Replica(it.getString("name"),it.optInt("games",100).coerceIn(20,500),it.optBoolean("deep",false)) } }.take(5)
     }.getOrDefault(emptyList())
     fun save(list: List<Replica>) {
         val a=JSONArray()
-        list.take(5).forEach { a.put(JSONObject().put("name",it.name).put("games",it.requestedGames)) }
+        list.take(5).forEach { a.put(JSONObject().put("name",it.name).put("games",it.requestedGames).put("deep",it.deep)) }
         p.edit().putString("replicas",a.toString()).apply()
     }
     var name: String
@@ -163,7 +163,7 @@ private class Store(context: Context) {
     }
     val active=replicas.find { it.name==selected }
     val activeStyle=styles[selected]
-    val needsRefresh=activeStyle!=null&&activeStyle.schema<3
+    val needsRefresh=activeStyle!=null&&activeStyle.schema<4
     val activeBucket=activeStyle?.buckets?.get(controls[control].seconds)
     val job=jobs[selected]
     val busy=job?.state?.isFinished==false
@@ -269,10 +269,10 @@ private class Store(context: Context) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=30.dp,topEnd=30.dp)).background(Surface).heightIn(max=650.dp).verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
                 Box(Modifier.align(Alignment.CenterHorizontally).size(38.dp,4.dp).clip(CircleShape).background(Muted.copy(alpha=.4f)))
                 when(modal) {
-                    "add" -> AddReplica(replicas, jobs.values.filter{it.state==androidx.work.WorkInfo.State.SUCCEEDED}.mapNotNull{info->val n=info.outputData.getInt("count",0);val ms=info.outputData.getLong("elapsed",0L);if(n>0&&ms>0)ms.toDouble()/n else null}) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
+                    "add" -> AddReplica(replicas, jobs.values.filter{it.state==androidx.work.WorkInfo.State.SUCCEEDED}.mapNotNull{info->val n=info.outputData.getInt("count",0);val ms=info.outputData.getLong("elapsed",0L);if(n>0&&ms>0)ms.toDouble()/n else null}) { name,count,deep -> replace(replicas+Replica(name,count,deep));ReplicaWorker.enqueue(context,name,count,deep);modal="" }
                     "replica" -> if(active!=null) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                            Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.conditioningRating?.let{"Target strength: ~$it (Chess.com)"} ?: "No rating data",color=Muted)}
+                            Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.botRating?.let{"Estimated bot rating: ~$it"} ?: "No rating data",color=Muted)}
                             IconButton(onClick={modal=""}){Icon(Icons.Rounded.Close,"Close")}
                         }
                         Text("Time control",fontWeight=FontWeight.SemiBold)
@@ -287,7 +287,8 @@ private class Store(context: Context) {
                             TextButton(onClick={ReplicaWorker.cancel(context,active.name)}){Text("Cancel analysis")}
                         }else{
                             if(job?.state==androidx.work.WorkInfo.State.FAILED)Text(job.outputData.getString("error")?:"Analysis failed",color=Danger)
-                            OutlinedButton(onClick={ReplicaWorker.enqueue(context,active.name,active.requestedGames)},modifier=Modifier.fillMaxWidth()){Text(if(activeStyle==null)"Analyze games" else "Refresh analysis")}
+                            Row(Modifier.fillMaxWidth().clickable{replace(replicas.map{if(it.name==active.name)it.copy(deep=!it.deep) else it})},verticalAlignment=Alignment.CenterVertically){Checkbox(checked=active.deep,onCheckedChange={v->replace(replicas.map{if(it.name==active.name)it.copy(deep=v) else it})});Column{Text("Deep analysis",fontWeight=FontWeight.Bold);Text("More positions · slower · better evidence",color=Muted,fontSize=12.sp)}}
+                            OutlinedButton(onClick={ReplicaWorker.enqueue(context,active.name,active.requestedGames,active.deep)},modifier=Modifier.fillMaxWidth()){Text(if(activeStyle==null)"Analyze games" else "Refresh analysis")}
                         }
                         if(job?.state==androidx.work.WorkInfo.State.SUCCEEDED){
                             val info=job.outputData
@@ -308,7 +309,7 @@ private class Store(context: Context) {
                             Text("Stockfish samples: "+losses.size+" · mean "+losses.average().toInt()+" cp",color=Muted,fontSize=12.sp)
                             Text("Context groups: "+activeBucket!!.contextualLosses.size+" · rated games: "+activeBucket!!.performanceGames.size,color=Muted,fontSize=12.sp)
                         }
-                        Text("Target strength is estimated from recent rated results (or recent rating if data is sparse). Replica Elo is not independently measured.",color=Muted,fontSize=12.sp)
+                        Text("Bot rating is a rough local estimate, not an official Chess.com conversion. Human target: "+(activeBucket?.conditioningRating?.toString()?:"—")+".",color=Muted,fontSize=12.sp)
                         TextButton(onClick={modal="delete"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Rounded.Delete,null,tint=Danger);Spacer(Modifier.width(8.dp));Text("Delete profile",color=Danger)}
                     }
                     "delete" -> {
@@ -325,7 +326,7 @@ private class Store(context: Context) {
                         Text("Pieces",fontWeight=FontWeight.SemiBold)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){pieceSets.forEach{t->FilterChip(selected=pieceSet==t,onClick={pieceSet=t;store.pieceSet=t},label={Text(if(t=="chessnut")"Chessnut" else "Cburnett")})}}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.8.0 · Contextual replica",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.9.0 · Deep replica",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
@@ -335,9 +336,10 @@ private class Store(context: Context) {
     }
 }
 
-@Composable private fun AddReplica(existing: List<Replica>,benchmarks:List<Double>,onAdd:(String,Int)->Unit) {
+@Composable private fun AddReplica(existing: List<Replica>,benchmarks:List<Double>,onAdd:(String,Int,Boolean)->Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var count by rememberSaveable { mutableIntStateOf(100) }
+    var deep by rememberSaveable { mutableStateOf(false) }
     val normalized=name.trim()
     val duplicate=existing.any{it.name.equals(normalized,true)}
     val valid=normalized.matches(Regex("[A-Za-z0-9_-]{1,32}"))
@@ -348,10 +350,11 @@ private class Store(context: Context) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Games to analyze",modifier=Modifier.weight(1f));Text(count.toString(),color=Lime,fontSize=28.sp,fontWeight=FontWeight.Bold)}
     Slider(value=count.toFloat(),onValueChange={count=(kotlin.math.round(it/10).toInt()*10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("20",color=Muted);Text("500",color=Muted)}
-    val estimate=benchmarks.takeIf{it.isNotEmpty()}?.average()?.let{ kotlin.math.ceil(it*count/60000).toInt().coerceAtLeast(1) }
-    Text(if(estimate!=null)"Approx. $estimate min · based on previous analyses" else "Time estimate available after first analysis",color=Muted,fontSize=13.sp)
+    Row(Modifier.fillMaxWidth().clip(Corners).background(Raised).clickable{deep=!deep}.padding(8.dp),verticalAlignment=Alignment.CenterVertically){Checkbox(checked=deep,onCheckedChange={deep=it});Column{Text("Deep",fontWeight=FontWeight.Bold);Text("More detailed analysis · takes longer",color=Muted,fontSize=12.sp)}}
+    val estimate=if(deep)null else benchmarks.takeIf{it.isNotEmpty()}?.average()?.let{ kotlin.math.ceil(it*count/60000).toInt().coerceAtLeast(1) }
+    Text(if(deep)"Deep can take considerably longer; depends on device and archive" else if(estimate!=null)"Approx. $estimate min · based on previous analyses" else "Time estimate available after first analysis",color=Muted,fontSize=13.sp)
     Text("Similarity: measured after analysis",color=Muted,fontSize=13.sp)
-    Button(onClick={onAdd(normalized,count)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
+    Button(onClick={onAdd(normalized,count,deep)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
 }
 
 @Composable private fun Controls(selected:Int,onSelect:(Int)->Unit) {
