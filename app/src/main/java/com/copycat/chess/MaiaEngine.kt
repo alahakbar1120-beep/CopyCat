@@ -30,7 +30,7 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
             else->error("Unsupported Maia rating input "+info.type)
         }
     }
-    private fun rawPolicy(history:List<String>,self:Int,opponent:Int,ponderSeconds:Double):FloatArray{
+    private fun rawPolicy(history:List<String>,self:Int,opponent:Int):FloatArray{
         require(history.isNotEmpty())
         val data=FloatArray(64*channels)
         val actual=history.takeLast(8)
@@ -48,7 +48,7 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
                 data[sq*channels+h*12+enemy+kind]=1f
             }
         }
-        for(s in 0 until 64)data[s*channels+96]=(ponderSeconds.coerceAtLeast(0.0)/100.0).toFloat()
+        // The historical 5M reference encoder leaves channel 96 at zero.
         OnnxTensor.createTensor(env,FloatBuffer.wrap(data),longArrayOf(1,64,channels.toLong())).use{tokens->
             ratingTensor("self_elo",self).use{rating->
                 ratingTensor("opponent_elo",opponent).use{opp->
@@ -61,8 +61,8 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
             }
         }
     }
-    @Synchronized fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int,ponderSeconds:Double=0.0):Map<Move,Double>{
-        val logits=rawPolicy(history,self,opponent,ponderSeconds)
+    @Synchronized fun policy(history:List<String>,legal:List<Move>,self:Int,opponent:Int):Map<Move,Double>{
+        val logits=rawPolicy(history,self,opponent)
         val side=if(history.last().split(' ')[1]=="b")Side.BLACK else Side.WHITE
         val scores=legal.associateWith{m->logits[index(m,side)].toDouble()}
         val max=scores.values.maxOrNull()?:return emptyMap()
@@ -72,13 +72,30 @@ internal class MaiaEngine private constructor(private val session:OrtSession):Au
         require(sum>0&&sum.isFinite())
         return weights.mapValues{it.value/sum}
     }
-    // Smoke test only: verifies tensor compatibility and legal probability normalization.
-    // Numerical parity with the original browser fixtures is a separate pending test.
+    // Numerical reference: https://mobilemaia.org/lab/inference/fixtures-5m.json
+    // Historical 5M model, CPU runtime 1.24.3. Compare policy samples for all eight cases.
     fun verifyRuntime(){
+        val before=listOf("r3rk2/1p1n1ppQ/p3p3/4q1N1/7P/8/PP3PP1/3R2K1 b - h3 0 22","r3rk2/1p3ppQ/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 w - - 1 23","r3rk1Q/1p3pp1/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 b - - 2 23","r3rknQ/1p3pp1/p3p3/4q1N1/7P/8/PP3PP1/3R2K1 w - - 3 24","r3rknQ/1p1R1pp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 b - - 4 24","r4knQ/1p1Rrpp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 w - - 5 25","r4knQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 b - - 6 25","r3k1nQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 w - - 7 26")
+        val after=listOf("r3rk2/1p3ppQ/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 w - - 1 23","r3rk1Q/1p3pp1/p3pn2/4q1N1/7P/8/PP3PP1/3R2K1 b - - 2 23","r3rknQ/1p3pp1/p3p3/4q1N1/7P/8/PP3PP1/3R2K1 w - - 3 24","r3rknQ/1p1R1pp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 b - - 4 24","r4knQ/1p1Rrpp1/p3p3/4q1N1/7P/8/PP3PP1/6K1 w - - 5 25","r4knQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 b - - 6 25","r3k1nQ/1p1RrppN/p3p3/4q3/7P/8/PP3PP1/6K1 w - - 7 26","r3k1nQ/1p2rppN/p3p3/4q3/7P/8/PP3PP1/3R2K1 b - - 8 26")
+        data class Ref(val frames:List<String>,val elo:Int,val history:Boolean,val indices:IntArray,val expected:FloatArray)
+        val refs=listOf(
+            Ref(before,1600,true,intArrayOf(0,2176,4216,4351),floatArrayOf(7.0819941f,9.1846132f,22.3407459f,9.4281187f)),
+            Ref(before,1600,false,intArrayOf(0,2176,4216,4351),floatArrayOf(8.4483023f,10.1755123f,21.6312256f,9.2650089f)),
+            Ref(before,2600,true,intArrayOf(0,2176,4216,4351),floatArrayOf(7.2574267f,9.0958948f,22.6457081f,8.5903645f)),
+            Ref(before,2600,false,intArrayOf(0,2176,4216,4351),floatArrayOf(7.8581023f,9.5649090f,22.6687679f,8.2142897f)),
+            Ref(after,1600,true,intArrayOf(0,827,2176,4351),floatArrayOf(15.9648399f,20.5118923f,13.3593464f,6.1763892f)),
+            Ref(after,1600,false,intArrayOf(0,775,2176,4351),floatArrayOf(15.6520882f,20.5052834f,12.4561176f,6.3990078f)),
+            Ref(after,2600,true,intArrayOf(0,827,2176,4351),floatArrayOf(15.5348797f,20.8661022f,12.1701241f,5.2131143f)),
+            Ref(after,2600,false,intArrayOf(0,827,2176,4351),floatArrayOf(15.3957691f,20.9341602f,11.5755844f,5.3484993f))
+        )
+        for(ref in refs){
+            val actual=rawPolicy(if(ref.history)ref.frames else listOf(ref.frames.last()),ref.elo,ref.elo)
+            require(ref.indices.indices.all{kotlin.math.abs(actual[ref.indices[it]]-ref.expected[it])<.002f}){"Maia numerical reference mismatch"}
+        }
         val board=Board()
         val legal=board.legalMoves()
         val result=policy(listOf(board.fen),legal,1600,1600)
-        require(result.keys==legal.toSet() && result.values.all{it.isFinite()&&it>=0.0})
+        require(result.keys==legal.toSet()&&result.values.all{it.isFinite()&&it>=0.0})
         require(kotlin.math.abs(result.values.sum()-1.0)<1e-6)
     }
     @Synchronized override fun close(){session.close()}
