@@ -46,4 +46,21 @@ class ReplicaOpponentTest {
             assertEquals(100L,style.delayMs(2000,50))
         }
     }
+    @Test fun performanceRatingUsesActualResults(){
+        val balanced=List(20){1000 to .5}
+        val winning=List(20){1000 to 1.0}
+        val losing=List(20){1000 to 0.0}
+        assertEquals(1000,estimatePerformance(balanced,1000))
+        assertTrue(estimatePerformance(winning,1000)!!>1200)
+        assertTrue(estimatePerformance(losing,1000)!!<800)
+        assertNull(estimatePerformance(listOf(1000 to 1.0),1000))
+    }
+    @Test fun clockAndPositionContextsAreDistinct(){
+        assertEquals("mid:critical:winning",skillContext("mid",2.0,60,350))
+        assertEquals("mate_ROOK:normal:balanced",skillContext("mate_ROOK",40.0,60,100))
+        val b=Board()
+        val s=StyleBucket(60)
+        s.moveTimeByPosition[positionKey(b.fen)]=MutableList(8){.22}
+        assertEquals(220L,s.delayMs(60000,0,b.fen))
+    }
 }
