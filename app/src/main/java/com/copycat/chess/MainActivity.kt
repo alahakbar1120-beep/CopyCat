@@ -268,7 +268,7 @@ private class Store(context: Context) {
             Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(topStart=30.dp,topEnd=30.dp)).background(Surface).heightIn(max=650.dp).verticalScroll(rememberScrollState()).padding(22.dp),verticalArrangement=Arrangement.spacedBy(13.dp)) {
                 Box(Modifier.align(Alignment.CenterHorizontally).size(38.dp,4.dp).clip(CircleShape).background(Muted.copy(alpha=.4f)))
                 when(modal) {
-                    "add" -> AddReplica(replicas) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
+                    "add" -> AddReplica(replicas, jobs.values.filter{it.state==androidx.work.WorkInfo.State.SUCCEEDED}.mapNotNull{info->val n=info.outputData.getInt("count",0);val ms=info.outputData.getLong("elapsed",0L);if(n>0&&ms>0)ms.toDouble()/n else null}) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
                     "replica" -> if(active!=null) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
                             Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.rating?.let{"Recent Chess.com rating: $it"} ?: "No rating data",color=Muted)}
@@ -287,6 +287,13 @@ private class Store(context: Context) {
                         }else{
                             if(job?.state==androidx.work.WorkInfo.State.FAILED)Text(job.outputData.getString("error")?:"Analysis failed",color=Danger)
                             OutlinedButton(onClick={ReplicaWorker.enqueue(context,active.name,active.requestedGames)},modifier=Modifier.fillMaxWidth()){Text(if(activeStyle==null)"Analyze games" else "Refresh analysis")}
+                        }
+                        if(job?.state==androidx.work.WorkInfo.State.SUCCEEDED){
+                            val info=job.outputData
+                            if(!info.getBoolean("maia",false))Text("Maia unavailable: "+(info.getString("maiaError")?.ifBlank{"Runtime check failed"}?:"Runtime check failed"),color=Danger,fontSize=12.sp)
+                            if(!info.getBoolean("stockfish",false))Text("Stockfish analysis unavailable",color=Danger,fontSize=12.sp)
+                            val elapsed=info.getLong("elapsed",0L)
+                            if(elapsed>0)Text("Analysis time: "+(elapsed/60000)+"m "+(elapsed/1000%60)+"s",color=Muted,fontSize=12.sp)
                         }
                         activeStyle?.let{Text("${activeBucket?.games?:0} games for ${controls[control].label} · ${activeBucket?.times?.values?.sumOf{v->v.size}?:0} clock samples",color=Muted,fontSize=13.sp)}
                         Button(onClick={game=true;modal=""},modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text(if((activeBucket?.games?:0)>0)"Play style preview" else "Play practice game",fontWeight=FontWeight.Bold,fontSize=17.sp)}
@@ -325,7 +332,7 @@ private class Store(context: Context) {
     }
 }
 
-@Composable private fun AddReplica(existing: List<Replica>,onAdd:(String,Int)->Unit) {
+@Composable private fun AddReplica(existing: List<Replica>,benchmarks:List<Double>,onAdd:(String,Int)->Unit) {
     var name by rememberSaveable { mutableStateOf("") }
     var count by rememberSaveable { mutableIntStateOf(100) }
     val normalized=name.trim()
@@ -338,7 +345,9 @@ private class Store(context: Context) {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically){Text("Games to analyze",modifier=Modifier.weight(1f));Text(count.toString(),color=Lime,fontSize=28.sp,fontWeight=FontWeight.Bold)}
     Slider(value=count.toFloat(),onValueChange={count=(kotlin.math.round(it/10).toInt()*10).coerceIn(20,500)},valueRange=20f..500f,steps=47)
     Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.SpaceBetween){Text("20",color=Muted);Text("500",color=Muted)}
-    Text("Analysis can take several minutes. Similarity is measured on held-out games when enough data is available.",color=Muted,fontSize=13.sp)
+    val estimate=benchmarks.takeIf{it.isNotEmpty()}?.average()?.let{ kotlin.math.ceil(it*count/60000).toInt().coerceAtLeast(1) }
+    Text(if(estimate!=null)"Approx. $estimate min · based on previous analyses" else "Time estimate available after first analysis",color=Muted,fontSize=13.sp)
+    Text("Similarity: measured after analysis",color=Muted,fontSize=13.sp)
     Button(onClick={onAdd(normalized,count)},enabled=valid&&!duplicate&&existing.size<5,modifier=Modifier.fillMaxWidth().height(58.dp),shape=Corners){Text("Create profile",fontSize=17.sp,fontWeight=FontWeight.Bold)}
 }
 
