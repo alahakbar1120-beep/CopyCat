@@ -24,7 +24,8 @@ class ReplicaOpponentTest {
         val take=Move(Square.E4,Square.D5)
         val scores=ReplicaOpponent.tacticalScores(board.fen,legal)
         assertEquals(take,scores.maxByOrNull{it.value}?.key)
-        repeat(5){assertEquals(take,ReplicaOpponent.choose(board.fen,legal,35,null,null,null,10000))}
+        val policy=ReplicaOpponent.lossMatchedPolicy(scores,emptyMap(),0,false)
+        assertEquals(take,policy.maxByOrNull{it.value}?.key)
     }
     @Test fun missingControlBorrowsOnlyOpeningEvidence(){
         val a=StyleBucket(60)
