@@ -29,7 +29,7 @@ internal fun profileKey(name:String)=name.lowercase(Locale.ROOT)
 internal fun positionKey(fen:String)=fen.split(' ').take(4).joinToString(" ")
 internal fun moveKey(m:Move)=m.from.name.lowercase()+m.to.name.lowercase()+
     (if(m.promotion==Piece.NONE) "" else when(m.promotion.kind()){"KNIGHT"->"n";"BISHOP"->"b";"ROOK"->"r";else->"q"})
-internal data class ArchiveGame(val id:String,val pgn:String,val seconds:Int,val end:Long,val white:Boolean,val rating:Int)
+internal data class ArchiveGame(val id:String,val pgn:String,val seconds:Int,val end:Long,val white:Boolean,val rating:Int,val opponentRating:Int=rating)
 internal data class Ply(val san:String,var clock:Double?=null)
 internal fun clockSeconds(s:String):Double?{
     val p=s.split(':').map{it.toDoubleOrNull()?:return null}
@@ -63,10 +63,9 @@ internal fun phaseKey(board:Board,ply:Int):String{
     if(pieces.size<=8)return "late"
     return if(ply<16)"open" else "mid"
 }
-internal fun trait(board:Board,m:Move,ply:Int):String{
+internal fun trait(board:Board,m:Move,ply:Int,phase:String=phaseKey(board,ply)):String{
     val piece=board.getPiece(m.from)
     val capture=board.getPiece(m.to)!=Piece.NONE || piece.kind()=="PAWN"&&file(m.from)!=file(m.to)
-    val phase=phaseKey(board,ply)
     val action=if(piece.kind()=="KING"&&abs(file(m.from)-file(m.to))==2)"castle" else if(capture)"capture" else "quiet"
     return phase+":"+piece.kind()+":"+action
 }
@@ -104,8 +103,9 @@ internal class StyleBucket(val seconds:Int){
             val legal=board.legalMoves()
             if(m !in legal)return false
             if((board.sideToMove==Side.WHITE)==game.white){
-                offered.addAll(legal.map{trait(board,it,i)}.distinct())
-                observations.add(Triple(if(i<40)positionKey(board.fen) else "",moveKey(m),trait(board,m,i)))
+                val phase=phaseKey(board,i)
+                offered.addAll(legal.map{trait(board,it,i,phase)}.distinct())
+                observations.add(Triple(if(i<40)positionKey(board.fen) else "",moveKey(m),trait(board,m,i,phase)))
                 val left=tokens[i].clock
                 val p=prev
                 if(p!=null&&left!=null&&left<=p+.15&&left>=0)durations.add(timeKey(p,i) to (p-left).coerceAtLeast(.05))
@@ -167,13 +167,20 @@ internal fun weightedMove(weights:Map<Move,Double>):Move?{
     for((m,w) in valid){point-=w;if(point<=0)return m}
     return valid.keys.last()
 }
-internal fun StyleBucket.choose(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Move?{
-    val openings=book[positionKey(board.fen)]
-    if(openings!=null){
-        val known=legal.mapNotNull{m->openings[moveKey(m)]?.let{m to it}}.toMap()
-        if(known.isNotEmpty()&&Random.nextDouble()<(.55+.4*(known.values.sum()/4).coerceIn(0.0,1.0)))return weightedMove(known)
-    }
-    return weightedMove(styleWeights(board,legal,ply,base))
+internal fun StyleBucket.choose(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Move? =
+    weightedMove(personalPolicy(board,legal,ply,base))
+
+internal fun StyleBucket.personalPolicy(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Map<Move,Double>{
+    val weighted=styleWeights(board,legal,ply,base)
+    val total=weighted.values.sum()
+    if(total<=0||!total.isFinite())return emptyMap()
+    val known=book[positionKey(board.fen)].orEmpty()
+    val counts=legal.associateWith{known[moveKey(it)]?:0.0}
+    val count=counts.values.sum()
+    // Shrink sparse opening statistics towards Maia rather than memorizing one game.
+    val blend=if(count>0)(count/(count+2.5)).coerceAtMost(.95) else 0.0
+    return legal.associateWith{m->(1-blend)*weighted.getValue(m)/total+
+        if(count>0)blend*counts.getValue(m)/count else 0.0}
 }
 internal fun StyleBucket.delayMs(remaining:Long,ply:Int):Long{
     val samples=times[timeKey(remaining/1000.0,ply)].orEmpty()
@@ -186,14 +193,14 @@ internal fun StyleBucket.delayMs(remaining:Long,ply:Int):Long{
 }
 
 internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Map<Move,Double>{
+    val phase=phaseKey(board,ply)
+    val sample=losses[phase].orEmpty()
+    val temperature=if(sample.size>=12)(.9+sample.average()/500.0).coerceIn(.9,1.5) else 1.0
     return legal.associateWith{m->
-        val key=trait(board,m,ply)
+        val key=trait(board,m,ply,phase)
         val observed=traits[key]?:0.0
         val offered=opportunities[key]?:0.0
         val adjustment=if(offered>0)((observed+2)/(offered+8)*4).coerceIn(.3,2.5).pow(.65) else 1.0
-        val sample=losses[phaseKey(board,ply)].orEmpty()
-        // Experimental temperature adjustment from recent errors, not an Elo estimator.
-        val temperature=if(sample.size>=12)(.9+sample.average()/500.0).coerceIn(.9,1.5) else 1.0
         (base?.get(m)?.coerceAtLeast(1e-12)?.pow(1.0/temperature)?:if(base==null)1.0 else 1e-9)*adjustment
     }
 }
@@ -210,10 +217,9 @@ internal fun StyleBucket.validate(game:ArchiveGame,engine:MaiaEngine?){
         val legal=board.legalMoves()
         if(actual !in legal)return
         if(engine!=null&&(board.sideToMove==Side.WHITE)==game.white&&ply%4<2&&tested<240){
-            val base=engine.policy(history.takeLast(8),legal,rating?:800,game.rating.takeIf{it>0}?:800)
-            val known=book[positionKey(board.fen)]
-            val adjusted=styleWeights(board,legal,ply,base)
-            val predicted=legal.maxByOrNull{(adjusted[it]?:0.0)+(known?.get(moveKey(it))?:0.0)}
+            val base=engine.policy(history.takeLast(8),legal,rating?:800,game.opponentRating.takeIf{it>0}?:800)
+            val adjusted=personalPolicy(board,legal,ply,base)
+            val predicted=adjusted.maxByOrNull{it.value}?.key
             tested++;if(predicted==actual)hits++
             if(base.maxByOrNull{it.value}?.key==actual)baselineHits++
         }
