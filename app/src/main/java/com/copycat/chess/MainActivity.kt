@@ -163,7 +163,7 @@ private class Store(context: Context) {
     }
     val active=replicas.find { it.name==selected }
     val activeStyle=styles[selected]
-    val needsRefresh=activeStyle!=null&&activeStyle.schema<2
+    val needsRefresh=activeStyle!=null&&activeStyle.schema<3
     val activeBucket=activeStyle?.buckets?.get(controls[control].seconds)
     val job=jobs[selected]
     val busy=job?.state?.isFinished==false
@@ -272,7 +272,7 @@ private class Store(context: Context) {
                     "add" -> AddReplica(replicas, jobs.values.filter{it.state==androidx.work.WorkInfo.State.SUCCEEDED}.mapNotNull{info->val n=info.outputData.getInt("count",0);val ms=info.outputData.getLong("elapsed",0L);if(n>0&&ms>0)ms.toDouble()/n else null}) { name,count -> replace(replicas+Replica(name,count));ReplicaWorker.enqueue(context,name,count);modal="" }
                     "replica" -> if(active!=null) {
                         Row(verticalAlignment=Alignment.CenterVertically,horizontalArrangement=Arrangement.spacedBy(14.dp)){
-                            Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.rating?.let{"Recent Chess.com median: $it"} ?: "No rating data",color=Muted)}
+                            Avatar(active.name,activeStyle?.avatar.orEmpty(),58);Column(Modifier.weight(1f)){Text(active.name,fontSize=24.sp,fontWeight=FontWeight.Bold);Text(activeBucket?.conditioningRating?.let{"Target strength: ~$it (Chess.com)"} ?: "No rating data",color=Muted)}
                             IconButton(onClick={modal=""}){Icon(Icons.Rounded.Close,"Close")}
                         }
                         Text("Time control",fontWeight=FontWeight.SemiBold)
@@ -305,9 +305,10 @@ private class Store(context: Context) {
                         }
                         if((activeBucket?.losses?.values?.sumOf{it.size}?:0)>0){
                             val losses=activeBucket!!.losses.values.flatten()
-                            Text("Stockfish error samples: "+losses.size+" · mean "+losses.average().toInt()+" cp",color=Muted,fontSize=12.sp)
+                            Text("Stockfish samples: "+losses.size+" · mean "+losses.average().toInt()+" cp",color=Muted,fontSize=12.sp)
+                            Text("Context groups: "+activeBucket!!.contextualLosses.size+" · rated games: "+activeBucket!!.performanceGames.size,color=Muted,fontSize=12.sp)
                         }
-                        Text("Rating is historical, not calibrated playing strength. Similarity depends on available games.",color=Muted,fontSize=12.sp)
+                        Text("Target strength is estimated from recent rated results (or recent rating if data is sparse). Replica Elo is not independently measured.",color=Muted,fontSize=12.sp)
                         TextButton(onClick={modal="delete"},modifier=Modifier.fillMaxWidth()){Icon(Icons.Rounded.Delete,null,tint=Danger);Spacer(Modifier.width(8.dp));Text("Delete profile",color=Danger)}
                     }
                     "delete" -> {
@@ -324,7 +325,7 @@ private class Store(context: Context) {
                         Text("Pieces",fontWeight=FontWeight.SemiBold)
                         Row(horizontalArrangement=Arrangement.spacedBy(8.dp)){pieceSets.forEach{t->FilterChip(selected=pieceSet==t,onClick={pieceSet=t;store.pieceSet=t},label={Text(if(t=="chessnut")"Chessnut" else "Cburnett")})}}
                         Text("Appearance · Dark / Lime",color=Muted)
-                        Text("CopyCat 0.7.0 · Replica engine upgrade",color=Muted,fontSize=13.sp)
+                        Text("CopyCat 0.8.0 · Contextual replica",color=Muted,fontSize=13.sp)
                         Button(onClick={modal=""},modifier=Modifier.fillMaxWidth().height(54.dp),shape=Corners){Text("Done")}
                     }
                 }
