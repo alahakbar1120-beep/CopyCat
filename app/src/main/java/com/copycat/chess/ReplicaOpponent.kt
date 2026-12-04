@@ -71,7 +71,7 @@ internal object ReplicaOpponent {
         val prior=style?.personalPolicy(board,legal,ply,base)?:base.orEmpty()
         val phase=phaseKey(board,ply)
         val rating=style?.conditioningRating?:800
-        val targetBudget=(targetMs*.65).toInt().coerceIn(25,700)
+        val targetBudget=(targetMs*.60).toInt().coerceIn(25,700)
         val preferred=prior.entries.sortedByDescending{it.value}.take(5).map{it.key}
         var scores:Map<Move,Int> = emptyMap()
         if(sf!=null){
@@ -99,7 +99,7 @@ internal object ReplicaOpponent {
             else (105-(rating-400)/14).coerceIn(20,100)
         val tolerance=(35+targetLoss*.55).coerceIn(35.0,170.0)
         val ceiling=(targetLoss+tolerance).coerceIn(45.0,550.0)
-        val candidates=scores.filterValues{best-it<=ceiling}.ifEmpty{scores.filterValues{it==best}}
+        val candidates=scores.filterValues{best-it<=ceiling&&(best<2500||it>=2500||targetLoss>=300)}.ifEmpty{scores.filterValues{it==best}}
         val weights=candidates.mapValues{(move,cp)->
             val loss=(best-cp).coerceAtLeast(0)
             val quality=exp(-abs(loss-targetLoss)/tolerance)
