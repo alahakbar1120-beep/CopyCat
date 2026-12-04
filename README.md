@@ -65,3 +65,11 @@ Exact artwork, audio quality, complete edge-case coverage and device performance
 - Timing is sampled from matching clock/phase bands without borrowing long delays from unrelated time bands. Recent ratings are represented by the median of the 15 latest valid games in the selected control, not a calibrated replica Elo.
 - Old profiles must be refreshed (schema 2). Four additional JVM regression tests cover openings, fallback tactics, shared opening evidence and time bands.
 - Still pending: confirmed CI for this version, actual Android engine and timing performance, independent prediction calibration and measured playing strength. No numeric similarity guarantee is made.
+
+## 0.8.0 — replica quality iteration 2 of 2
+- Learn context-specific error magnitude from sampled Stockfish positions: opening/middlegame/endgame, advantage, clock pressure. Ceiling 420 positions per control; the actual count depends on archive and engine availability. Rare pawn and elementary mating endgames receive extra sampling.
+- Learn off-book development preferences with legal-move opportunity counts. Use observed opening-position timing when there is sufficient evidence.
+- Target strength is a regularized performance estimate from up to 60 recent rated results and opponent ratings per control, anchored to recent Chess.com rating. With fewer than 12 rated results, use the recent rating. This is not independently measured replica Elo.
+- Bound Stockfish live searches by the sampled thinking-time budget, recover from search timeouts, and distinguish faster mating scores. Restrict speculative recapture premoves to actual captures.
+- Replace problematic bitmap produceState call with explicit state and LaunchedEffect. Add two JVM regression tests. Schema 3 requires refreshing profiles.
+- v0.7 compilation, tests and standalone release publication succeeded in run 47303847320; lint failed. v0.8 still requires CI and real-device acceptance. The held-out metric is a move-ranking diagnostic, not proof of full hybrid playing strength or style fidelity.
