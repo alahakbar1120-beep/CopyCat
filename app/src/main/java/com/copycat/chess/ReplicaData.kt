@@ -85,9 +85,8 @@ internal class StyleBucket(val seconds:Int){
     val contextualLosses=mutableMapOf<String,MutableList<Int>>()
     val performanceGames=mutableListOf<Pair<Int,Double>>()
     val moveTimeByPosition=mutableMapOf<String,MutableList<Double>>()
-    var skillSamples=0
-    var skillLoss=0.0
-    var predictedLoss=0.0
+    val openingPlans=mutableMapOf<String,Double>()
+    val openingOffers=mutableMapOf<String,Double>()
     var tested=0
     var hits=0
     var baselineHits=0
@@ -110,6 +109,8 @@ internal class StyleBucket(val seconds:Int){
         val durations=mutableListOf<Pair<String,Double>>()
         val openingDurations=mutableListOf<Pair<String,Double>>()
         val offered=mutableListOf<String>()
+        val planChoices=mutableListOf<String>()
+        val planOffers=mutableListOf<String>()
         var prev:Double?=seconds.toDouble()
         val weight=2.0.pow(-((newest-game.end).coerceAtLeast(0)/86400.0)/21.0)
         for((i,m) in parsed.withIndex()){
@@ -118,6 +119,10 @@ internal class StyleBucket(val seconds:Int){
             if((board.sideToMove==Side.WHITE)==game.white){
                 val phase=phaseKey(board,i)
                 offered.addAll(legal.map{trait(board,it,i,phase)}.distinct())
+                if(i<24){
+                    planChoices.add(openingPlanKey(m,i))
+                    planOffers.addAll(legal.map{openingPlanKey(it,i)})
+                }
                 observations.add(Triple(if(i<60)positionKey(board.fen) else "",moveKey(m),trait(board,m,i,phase)))
                 val left=tokens[i].clock
                 val p=prev
@@ -139,6 +144,8 @@ internal class StyleBucket(val seconds:Int){
             traits[t]=(traits[t]?:0.0)+weight
         }
         for(t in offered)opportunities[t]=(opportunities[t]?:0.0)+weight
+        for(t in planChoices)openingPlans[t]=(openingPlans[t]?:0.0)+weight
+        for(t in planOffers)openingOffers[t]=(openingOffers[t]?:0.0)+weight
         if(weight>=.25||games<=10)for((key,d) in durations){val l=times.getOrPut(key){mutableListOf()};if(l.size<1500)l.add(d)}
         return true
     }
@@ -151,7 +158,7 @@ internal class StyleBucket(val seconds:Int){
         .put("contextualLosses",JSONObject(contextualLosses.mapValues{JSONArray(it.value)}))
         .put("performanceGames",JSONArray(performanceGames.map{JSONArray(listOf(it.first,it.second))}))
         .put("moveTimeByPosition",JSONObject(moveTimeByPosition.mapValues{JSONArray(it.value)}))
-        .put("skillSamples",skillSamples).put("skillLoss",skillLoss).put("predictedLoss",predictedLoss)
+        .put("openingPlans",JSONObject(openingPlans)).put("openingOffers",JSONObject(openingOffers))
     companion object{
         fun fromJson(j:JSONObject):StyleBucket{
             val b=StyleBucket(j.getInt("seconds"));b.games=j.optInt("games");b.plies=j.optInt("plies")
@@ -167,7 +174,8 @@ internal class StyleBucket(val seconds:Int){
             j.optJSONObject("contextualLosses")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.contextualLosses[k]=(0 until a.length()).map{a.getInt(it)}.toMutableList()}}
             j.optJSONArray("performanceGames")?.let{a->for(i in 0 until a.length()){val row=a.getJSONArray(i);b.performanceGames.add(row.getInt(0) to row.getDouble(1))}}
             j.optJSONObject("moveTimeByPosition")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.moveTimeByPosition[k]=(0 until a.length()).map{a.getDouble(it)}.toMutableList()}}
-            b.skillSamples=j.optInt("skillSamples");b.skillLoss=j.optDouble("skillLoss",0.0);b.predictedLoss=j.optDouble("predictedLoss",0.0)
+            j.optJSONObject("openingPlans")?.let{o->o.keys().forEach{k->b.openingPlans[k]=o.getDouble(k)}}
+            j.optJSONObject("openingOffers")?.let{o->o.keys().forEach{k->b.openingOffers[k]=o.getDouble(k)}}
             b.tested=j.optInt("tested");b.hits=j.optInt("hits");b.baselineHits=j.optInt("baselineHits")
             return b
         }
@@ -226,6 +234,7 @@ internal fun StyleBucket.delayMs(remaining:Long,ply:Int,fen:String?=null):Long{
     return (estimate*1000).toLong().coerceIn(100,max(100L,(remaining*.35).toLong()))
 }
 
+internal fun openingPlanKey(m:Move,ply:Int)= "${ply%2}:${ply/8}:${moveKey(m)}"
 internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Map<Move,Double>{
     val phase=phaseKey(board,ply)
     val sample=losses[phase].orEmpty()
@@ -235,7 +244,13 @@ internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:
         val observed=traits[key]?:0.0
         val offered=opportunities[key]?:0.0
         val adjustment=if(offered>0)((observed+2)/(offered+8)*4).coerceIn(.3,2.5).pow(.65) else 1.0
-        (base?.get(m)?.coerceAtLeast(1e-12)?.pow(1.0/temperature)?:if(base==null)1.0 else 1e-9)*adjustment
+        val plan=if(ply<24){
+            val k=openingPlanKey(m,ply)
+            val observedPlan=openingPlans[k]?:0.0
+            val offeredPlan=openingOffers[k]?:0.0
+            if(offeredPlan>=3)((observedPlan+1)/(offeredPlan+5)*8).coerceIn(.55,4.0) else 1.0
+        }else 1.0
+        (base?.get(m)?.coerceAtLeast(1e-12)?.pow(1.0/temperature)?:if(base==null)1.0 else 1e-9)*adjustment*plan
     }
 }
 internal fun parsedGame(game:ArchiveGame):List<Move>?=runCatching{
