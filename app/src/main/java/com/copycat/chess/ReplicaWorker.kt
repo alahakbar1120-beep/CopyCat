@@ -52,7 +52,7 @@ internal class ChessArchive {
                 if(pgn.isBlank()||pgn.contains("[SetUp \"1\"]")||pgn.contains("[FEN "))continue
                 val id=g.optString("uuid").ifBlank{g.optString("url")}
                 if(id.isBlank())continue
-                found[id]=ArchiveGame(id,pgn,tc,g.optLong("end_time"),white,(if(white)w else b).optInt("rating"))
+                found[id]=ArchiveGame(id,pgn,tc,g.optLong("end_time"),white,(if(white)w else b).optInt("rating"),(if(white)b else w).optInt("rating"))
             }
             if(found.size>=count)break
         }
@@ -122,6 +122,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             }
             if(buckets.values.sumOf{it.games}==0)return@withContext Result.failure(workDataOf("error" to "No valid PGN could be parsed"))
             setProgress(workDataOf("stage" to "Preparing Maia model","done" to 0,"total" to 1))
+            var maiaError=""
             val modelReady=try{
                 MaiaEngine.download(applicationContext)
                 MaiaEngine.open(applicationContext).use{engine->
@@ -132,7 +133,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
                     }
                 }
                 true
-            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
+            }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){maiaError=(e.message?:"Maia initialization failed").take(180);false}
             // Only sample recent games; full-depth evaluation of all positions is too slow.
             val sfReady=try{
                 Stockfish.open(applicationContext).use{sf->
@@ -150,7 +151,7 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
             val style=ReplicaStyle(name,buckets,cacheAvatar(name,avatar))
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
-            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady))
+            Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError))
         }catch(e:kotlinx.coroutines.CancellationException){throw e}
         catch(e:HttpStatus){if((e.code==429||e.code>=500)&&runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"HTTP error")))}
         catch(e:IOException){if(runAttemptCount<3)Result.retry() else Result.failure(workDataOf("error" to (e.message?:"Network error")))}
