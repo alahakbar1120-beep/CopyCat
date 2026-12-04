@@ -73,3 +73,10 @@ Exact artwork, audio quality, complete edge-case coverage and device performance
 - Bound Stockfish live searches by the sampled thinking-time budget, recover from search timeouts, and distinguish faster mating scores. Restrict speculative recapture premoves to actual captures.
 - Replace problematic bitmap produceState call with explicit state and LaunchedEffect. Add two JVM regression tests. Schema 3 requires refreshing profiles.
 - v0.7 compilation, tests and standalone release publication succeeded in run 47303847320; lint failed. v0.8 still requires CI and real-device acceptance. The held-out metric is a move-ranking diagnostic, not proof of full hybrid playing strength or style fidelity.
+
+## 0.9.0 — Deep analysis and board annotations
+- Preserve full empirical error magnitudes, including rare large errors; candidate selection is no longer restricted to the strongest moves. Mixed tactical/Stockfish evaluations are approximate and require real play testing.
+- Optional Deep mode for creation and refresh: up to 100 recent games and 1200 scored positions per control, compared to 30 and 420 normally; search node ceiling 14000 vs 5500. Schema 4 requires profile refresh.
+- Display bot-scale estimate separately from the human rating used for conditioning. The local heuristic is anchored to the requested example 400 -> 1100; there is no validated official conversion or independently measured bot rating.
+- Highlight the drag destination. Hold one finger on the board and tap another square with a second finger to toggle red marks, or drag that second finger to preview and commit an arrow. Normal board interaction clears annotations.
+- Two new JVM regression tests; actual multitouch behavior, profile quality and device performance remain to be verified.
