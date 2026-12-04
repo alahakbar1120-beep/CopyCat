@@ -26,7 +26,7 @@ internal fun controlSeconds(raw:String):Int? {
     return p[0].toIntOrNull()?.takeIf{it in supportedControls}
 }
 internal fun profileKey(name:String)=name.lowercase(Locale.ROOT)
-internal fun positionKey(fen:String)=fen.split(' ').take(4).joinToString(" ")
+internal fun positionKey(fen:String)=fen.split(' ').take(3).joinToString(" ")
 internal fun moveKey(m:Move)=m.from.name.lowercase()+m.to.name.lowercase()+
     (if(m.promotion==Piece.NONE) "" else when(m.promotion.kind()){"KNIGHT"->"n";"BISHOP"->"b";"ROOK"->"r";else->"q"})
 internal data class ArchiveGame(val id:String,val pgn:String,val seconds:Int,val end:Long,val white:Boolean,val rating:Int,val opponentRating:Int=rating)
@@ -74,6 +74,10 @@ internal class StyleBucket(val seconds:Int){
     var plies=0
     var ratingSum=0.0
     var ratingWeight=0.0
+    var latestRating=0
+    var latestDate=0L
+    val recentRatings=mutableListOf<Int>()
+    val sharedBook=mutableMapOf<String,MutableMap<String,Double>>()
     val book=mutableMapOf<String,MutableMap<String,Double>>()
     val traits=mutableMapOf<String,Double>()
     val opportunities=mutableMapOf<String,Double>()
@@ -82,7 +86,7 @@ internal class StyleBucket(val seconds:Int){
     var hits=0
     var baselineHits=0
     val times=mutableMapOf<String,MutableList<Double>>()
-    val rating:Int? get()=if(ratingWeight>0)(ratingSum/ratingWeight).roundToInt() else null
+    val rating:Int? get()=if(recentRatings.isNotEmpty())recentRatings.sorted()[recentRatings.size/2] else if(latestRating>0)latestRating else if(ratingWeight>0)(ratingSum/ratingWeight).roundToInt() else null
     fun timeKey(remaining:Double,ply:Int):String {
         val part=when{remaining<5->0;remaining<15->1;remaining<seconds*.25->2;else->3}
         return "$part:"+(if(ply<16)0 else if(ply<60)1 else 2)
@@ -98,14 +102,14 @@ internal class StyleBucket(val seconds:Int){
         val durations=mutableListOf<Pair<String,Double>>()
         val offered=mutableListOf<String>()
         var prev:Double?=seconds.toDouble()
-        val weight=2.0.pow(-((newest-game.end).coerceAtLeast(0)/86400.0)/30.0)
+        val weight=2.0.pow(-((newest-game.end).coerceAtLeast(0)/86400.0)/21.0)
         for((i,m) in parsed.withIndex()){
             val legal=board.legalMoves()
             if(m !in legal)return false
             if((board.sideToMove==Side.WHITE)==game.white){
                 val phase=phaseKey(board,i)
                 offered.addAll(legal.map{trait(board,it,i,phase)}.distinct())
-                observations.add(Triple(if(i<40)positionKey(board.fen) else "",moveKey(m),trait(board,m,i,phase)))
+                observations.add(Triple(if(i<60)positionKey(board.fen) else "",moveKey(m),trait(board,m,i,phase)))
                 val left=tokens[i].clock
                 val p=prev
                 if(p!=null&&left!=null&&left<=p+.15&&left>=0)durations.add(timeKey(p,i) to (p-left).coerceAtLeast(.05))
@@ -114,17 +118,17 @@ internal class StyleBucket(val seconds:Int){
             if(!board.doMove(m))return false
         }
         games++;plies+=observations.size
-        if(game.rating>0){ratingSum+=game.rating*weight;ratingWeight+=weight}
+        if(game.rating>0){ratingSum+=game.rating*weight;ratingWeight+=weight;if(game.end>=latestDate){latestDate=game.end;latestRating=game.rating};if(recentRatings.size<15)recentRatings.add(game.rating)}
         for((pos,m,t) in observations){
             if(pos.isNotEmpty()){val b=book.getOrPut(pos){mutableMapOf()};b[m]=(b[m]?:0.0)+weight}
             traits[t]=(traits[t]?:0.0)+weight
         }
         for(t in offered)opportunities[t]=(opportunities[t]?:0.0)+weight
-        if(weight>=.125)for((key,d) in durations){val l=times.getOrPut(key){mutableListOf()};if(l.size<1500)l.add(d)}
+        if(weight>=.25||games<=10)for((key,d) in durations){val l=times.getOrPut(key){mutableListOf()};if(l.size<1500)l.add(d)}
         return true
     }
     fun toJson():JSONObject=JSONObject().put("seconds",seconds).put("games",games).put("plies",plies)
-        .put("ratingSum",ratingSum).put("ratingWeight",ratingWeight)
+        .put("ratingSum",ratingSum).put("ratingWeight",ratingWeight).put("latestRating",latestRating).put("latestDate",latestDate).put("recentRatings",JSONArray(recentRatings)).put("sharedBook",JSONObject(sharedBook.mapValues{JSONObject(it.value)}))
         .put("book",JSONObject(book.mapValues{JSONObject(it.value)})).put("traits",JSONObject(traits))
         .put("times",JSONObject(times.mapValues{JSONArray(it.value)}))
         .put("opportunities",JSONObject(opportunities)).put("losses",JSONObject(losses.mapValues{JSONArray(it.value)}))
@@ -133,6 +137,9 @@ internal class StyleBucket(val seconds:Int){
         fun fromJson(j:JSONObject):StyleBucket{
             val b=StyleBucket(j.getInt("seconds"));b.games=j.optInt("games");b.plies=j.optInt("plies")
             b.ratingSum=j.optDouble("ratingSum",0.0);b.ratingWeight=j.optDouble("ratingWeight",0.0)
+            b.latestRating=j.optInt("latestRating");b.latestDate=j.optLong("latestDate")
+            j.optJSONArray("recentRatings")?.let{a->for(i in 0 until a.length())b.recentRatings.add(a.getInt(i))}
+            j.optJSONObject("sharedBook")?.let{o->o.keys().forEach{k->val v=o.getJSONObject(k);b.sharedBook[k]=v.keys().asSequence().associateWith{v.getDouble(it)}.toMutableMap()}}
             j.optJSONObject("book")?.let{o->o.keys().forEach{k->val v=o.getJSONObject(k);b.book[k]=v.keys().asSequence().associateWith{v.getDouble(it)}.toMutableMap()}}
             j.optJSONObject("traits")?.let{o->o.keys().forEach{k->b.traits[k]=o.getDouble(k)}}
             j.optJSONObject("times")?.let{o->o.keys().forEach{k->val a=o.getJSONArray(k);b.times[k]=(0 until a.length()).map{a.getDouble(it)}.toMutableList()}}
@@ -174,28 +181,31 @@ internal fun StyleBucket.personalPolicy(board:Board,legal:List<Move>,ply:Int,bas
     val weighted=styleWeights(board,legal,ply,base)
     val total=weighted.values.sum()
     if(total<=0||!total.isFinite())return emptyMap()
-    val known=book[positionKey(board.fen)].orEmpty()
+    val key=positionKey(board.fen)
+    val direct=book[key].orEmpty()
+    val known=if(direct.isNotEmpty())direct else sharedBook[key].orEmpty()
     val counts=legal.associateWith{known[moveKey(it)]?:0.0}
     val count=counts.values.sum()
     // Shrink sparse opening statistics towards Maia rather than memorizing one game.
-    val blend=if(count>0)(count/(count+2.5)).coerceAtMost(.95) else 0.0
+    val blend=if(count>0)(count/(count+.35)).coerceAtMost(if(direct.isNotEmpty()) .995 else .90) else 0.0
     return legal.associateWith{m->(1-blend)*weighted.getValue(m)/total+
         if(count>0)blend*counts.getValue(m)/count else 0.0}
 }
 internal fun StyleBucket.delayMs(remaining:Long,ply:Int):Long{
-    val samples=times[timeKey(remaining/1000.0,ply)].orEmpty()
-    val nearby=times.filterKeys{it.substringBefore(':')==timeKey(remaining/1000.0,ply).substringBefore(':')}.values.flatten()
-    val pool=if(samples.size>=5)samples else if(nearby.isNotEmpty())nearby else times.values.flatten()
-    val estimate=if(pool.isNotEmpty())pool.random() else seconds/40.0
-    // Sparse data falls back to clock-aware timing; recorded delays may still flag.
-    val adjusted=if(samples.isNotEmpty()||nearby.isNotEmpty())estimate else min(estimate,max(.10,remaining/1000.0/18))
-    return (adjusted*1000).toLong().coerceAtLeast(100)
+    val key=timeKey(remaining/1000.0,ply)
+    val samples=times[key].orEmpty()
+    val nearby=times.filterKeys{it.substringBefore(':')==key.substringBefore(':')}.values.flatten()
+    val pool=if(samples.size>=4)samples else if(nearby.size>=4)nearby else emptyList()
+    val sorted=pool.sorted()
+    val estimate=if(sorted.isNotEmpty())sorted[(Random.nextDouble(.05,.90)*(sorted.size-1)).roundToInt()]
+        else if(ply<12) min(seconds/100.0,remaining/1000.0/24) else min(seconds/45.0,remaining/1000.0/18)
+    return (estimate*1000).toLong().coerceIn(100,max(100L,(remaining*.35).toLong()))
 }
 
 internal fun StyleBucket.styleWeights(board:Board,legal:List<Move>,ply:Int,base:Map<Move,Double>?=null):Map<Move,Double>{
     val phase=phaseKey(board,ply)
     val sample=losses[phase].orEmpty()
-    val temperature=if(sample.size>=12)(.9+sample.average()/500.0).coerceIn(.9,1.5) else 1.0
+    val temperature=if(sample.size>=12)(.65+sample.sorted()[sample.size/2]/350.0).coerceIn(.65,1.05) else .8
     return legal.associateWith{m->
         val key=trait(board,m,ply,phase)
         val observed=traits[key]?:0.0
@@ -233,11 +243,25 @@ internal fun StyleBucket.observeLosses(game:ArchiveGame,sf:Stockfish,limit:Int){
     for((ply,m) in moves.withIndex()){
         val legal=board.legalMoves()
         if(m !in legal)return
-        if((board.sideToMove==Side.WHITE)==game.white&&legal.size>1&&ply%6==(if(game.white)0 else 1)&&losses.values.sumOf{it.size}<limit){
-            val best=sf.evaluate(board.fen,1200)
-            val played=sf.evaluate(board.fen,1200,moveKey(m))
+        if((board.sideToMove==Side.WHITE)==game.white&&legal.size>1&&ply%4==(if(game.white)0 else 1)&&losses.values.sumOf{it.size}<limit){
+            val best=sf.evaluate(board.fen,3500)
+            val played=sf.evaluate(board.fen,3500,moveKey(m))
             if(best!=null&&played!=null)losses.getOrPut(phaseKey(board,ply)){mutableListOf()}.add((best-played).coerceIn(0,3000))
         }
         if(!board.doMove(m))return
+    }
+}
+
+internal fun mergeOpeningEvidence(buckets:Collection<StyleBucket>){
+    for(b in buckets){
+        b.sharedBook.clear()
+        for(other in buckets){
+            if(other===b)continue
+            for((key,moves) in other.book){
+                if(b.book.containsKey(key))continue
+                val target=b.sharedBook.getOrPut(key){mutableMapOf()}
+                for((move,n) in moves)target[move]=(target[move]?:0.0)+n*.5
+            }
+        }
     }
 }
