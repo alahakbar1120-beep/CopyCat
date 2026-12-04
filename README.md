@@ -39,12 +39,21 @@ Android chess replicas · Kotlin + Jetpack Compose.
 - Corrected premove minimum clock charge, clock tags in exported PGN, and two regression tests.
 - Maia runtime smoke check verifies legal normalized probabilities but does not prove numerical parity or personalization quality.
 
+## Iteration 6 — final planned implementation (0.6.0)
+- Historical Maia 5M encoding checked against the upstream reference generator; channel 96 is kept zero. Eight published numeric policy fixtures run before native play. See https://mobilemaia.org/lab/inference/fixtures-5m.json and https://github.com/Dash1971/mobilemaia.org/blob/main/tools/make_5m_reference.py .
+- Personal policy uses a normalized mixture of opening evidence and Maia, with shrinkage for sparse data. Held-out predictions use the same distribution and the historical opponent rating.
+- Reduced repeated phase calculations; recent error sampling and explicit engine failures; estimated analysis duration from actual prior jobs rather than invented timings.
+- Two more JVM regression tests. Board bitmap producer corrected for lint.
+- v0.5 build/test/artwork and APK artifact confirmed in Actions run 47228135494; lint failed separately. v0.6 must pass its own CI and Android-device acceptance tests.
+
+## Remaining acceptance checks
+Install and run on ARM64 Android, import a real player, verify Maia reference checks, Stockfish execution, endgame behavior, clock estimates, actual similarity and performance. Historical Chess.com Elo is not a calibrated bot playing-strength estimate; the requested 1–10 similarity scale is not scientifically calibrated and is not fabricated. This is a preview, not a fully validated release.
+
 ## Build
 JDK 17, Gradle 8.9, Android SDK 35: `gradle :app:testDebugUnitTest :app:assembleDebug :app:lintDebug`.
 GitHub Actions provides a debug APK artifact when the build succeeds.
 
 ## Remaining iterations
-6. Similarity improvements, analysis performance and final fixes.
 
 Chesslib: https://github.com/bhlangonijr/chesslib (Apache-2.0).
 Exact artwork, audio quality, complete edge-case coverage and device performance are not yet verified.
