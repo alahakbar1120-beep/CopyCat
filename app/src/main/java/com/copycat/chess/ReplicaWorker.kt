@@ -147,10 +147,20 @@ internal class ReplicaWorker(context:Context,params:WorkerParameters):CoroutineW
                 }
                 true
             }catch(e:kotlinx.coroutines.CancellationException){throw e}catch(e:Exception){false}
-            // After validation, fit the newest held-out games too for actual play.
-            for(g in held)buckets.getValue(g.seconds).observe(g,newest)
-            mergeOpeningEvidence(buckets.values)
-            val style=ReplicaStyle(name,buckets,cacheAvatar(name,avatar),schema=2)
+            // Rebuild newest-first after held-out evaluation.
+            val finalBuckets=supportedControls.associateWith{StyleBucket(it)}
+            for((i,g) in games.withIndex()){
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                finalBuckets.getValue(g.seconds).observe(g,newestByControl.getValue(g.seconds))
+                if(i%10==0||i==games.lastIndex)setProgress(workDataOf("stage" to "Fitting final profile","done" to i+1,"total" to games.size))
+            }
+            for((control,b) in finalBuckets){
+                val trained=buckets.getValue(control)
+                b.tested=trained.tested;b.hits=trained.hits;b.baselineHits=trained.baselineHits
+                b.losses.putAll(trained.losses)
+            }
+            mergeOpeningEvidence(finalBuckets.values)
+            val style=ReplicaStyle(name,finalBuckets,cacheAvatar(name,avatar),schema=2)
             kotlinx.coroutines.currentCoroutineContext().ensureActive()
             ReplicaStyle.save(applicationContext,style)
             Result.success(workDataOf("count" to style.count,"elapsed" to System.currentTimeMillis()-start,"maia" to modelReady,"stockfish" to sfReady,"maiaError" to maiaError))
