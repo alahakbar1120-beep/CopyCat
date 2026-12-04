@@ -63,4 +63,17 @@ class ReplicaOpponentTest {
         s.moveTimeByPosition[positionKey(b.fen)]=MutableList(8){.22}
         assertEquals(220L,s.delayMs(60000,0,b.fen))
     }
+    @Test fun learnedLargeErrorsAreNotFilteredOut(){
+        val best=Move(Square.E2,Square.E4)
+        val weak=Move(Square.A2,Square.A3)
+        val scores=mapOf(best to 100,weak to -800)
+        val policy=ReplicaOpponent.lossMatchedPolicy(scores,mapOf(best to .9,weak to .1),900,true)
+        assertTrue(policy.getValue(weak)>policy.getValue(best))
+        assertEquals(900,ReplicaOpponent.sampleLoss(List(20){900},400))
+    }
+    @Test fun botScaleIsSeparateAndBounded(){
+        assertEquals(1100,approximateBotRating(400))
+        assertTrue(approximateBotRating(1200)>approximateBotRating(400))
+        assertEquals(3200,approximateBotRating(3200))
+    }
 }
