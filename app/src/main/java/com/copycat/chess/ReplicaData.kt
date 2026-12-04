@@ -94,6 +94,7 @@ internal class StyleBucket(val seconds:Int){
     val rating:Int? get()=if(recentRatings.isNotEmpty())recentRatings.sorted()[recentRatings.size/2] else if(latestRating>0)latestRating else if(ratingWeight>0)(ratingSum/ratingWeight).roundToInt() else null
     val performanceRating:Int? get()=estimatePerformance(performanceGames,rating)
     val conditioningRating:Int? get()=performanceRating?:rating
+    val botRating:Int? get()=conditioningRating?.let{approximateBotRating(it)}
     fun timeKey(remaining:Double,ply:Int):String {
         val part=when{remaining<5->0;remaining<15->1;remaining<seconds*.25->2;else->3}
         return "$part:"+(if(ply<16)0 else if(ply<60)1 else 2)
@@ -181,15 +182,15 @@ internal class StyleBucket(val seconds:Int){
         }
     }
 }
-internal data class ReplicaStyle(val name:String,val buckets:Map<Int,StyleBucket>,val avatar:String="",val updated:Long=System.currentTimeMillis(),val schema:Int=1){
+internal data class ReplicaStyle(val name:String,val buckets:Map<Int,StyleBucket>,val avatar:String="",val updated:Long=System.currentTimeMillis(),val schema:Int=1,val deep:Boolean=false){
     val count get()=buckets.values.sumOf{it.games}
-    fun json()=JSONObject().put("name",name).put("avatar",avatar).put("updated",updated).put("schema",schema)
+    fun json()=JSONObject().put("name",name).put("avatar",avatar).put("updated",updated).put("schema",schema).put("deep",deep)
         .put("buckets",JSONArray(buckets.values.map{it.toJson()}))
     companion object{
         fun read(context:Context,name:String):ReplicaStyle?=runCatching{
             val j=JSONObject(file(context,name).readText())
             val a=j.getJSONArray("buckets")
-            ReplicaStyle(j.getString("name"),(0 until a.length()).map{StyleBucket.fromJson(a.getJSONObject(it))}.associateBy{it.seconds},j.optString("avatar"),j.optLong("updated"),j.optInt("schema",1))
+            ReplicaStyle(j.getString("name"),(0 until a.length()).map{StyleBucket.fromJson(a.getJSONObject(it))}.associateBy{it.seconds},j.optString("avatar"),j.optLong("updated"),j.optInt("schema",1),j.optBoolean("deep",false))
         }.getOrNull()
         fun file(context:Context,name:String)=File(context.filesDir,"style_"+profileKey(name)+".json")
         fun save(context:Context,style:ReplicaStyle){
@@ -290,6 +291,11 @@ internal fun skillContext(phase:String,remaining:Double,seconds:Int,best:Int)=
     phase+":"+pressureBand(remaining,seconds)+":"+advantageBand(best)
 
 // Regularized performance rating from actual rated game results, not a bot Elo test.
+// Local display heuristic, NOT an official Chess.com conversion or an engine setting.
+internal fun approximateBotRating(human:Int):Int {
+    val offset=(700.0*(1.0-(human-400).coerceIn(0,2400)/2400.0))
+    return (((human+offset)/50).roundToInt()*50).coerceIn(100,3200)
+}
 internal fun estimatePerformance(games:List<Pair<Int,Double>>,anchor:Int?):Int?{
     val valid=games.filter{it.first in 100..3500&&it.second in 0.0..1.0}
     if(valid.size<12)return null
@@ -305,7 +311,7 @@ internal fun estimatePerformance(games:List<Pair<Int,Double>>,anchor:Int?):Int?{
     }
     return (((low+high)/2)/10).roundToInt()*10
 }
-internal fun StyleBucket.observeLosses(game:ArchiveGame,sf:Stockfish,limit:Int){
+internal fun StyleBucket.observeLosses(game:ArchiveGame,sf:Stockfish,limit:Int,deep:Boolean=false){
     val moves=parsedGame(game)?:return
     val clocks=mainLine(game.pgn)
     val board=Board()
@@ -318,10 +324,11 @@ internal fun StyleBucket.observeLosses(game:ArchiveGame,sf:Stockfish,limit:Int){
         if((board.sideToMove==Side.WHITE)==game.white){
             val phase=phaseKey(board,ply)
             val rare=phase.startsWith("mate_")||phase=="pawn_end"
-            if(legal.size>1&&(rare||ply%6==(if(game.white)0 else 1))&&sampled<24&&losses.values.sumOf{it.size}<limit){
-                val scores=sf.candidates(board.fen,legal,5500,4)
+            val stride=if(deep)2 else 6
+            if(legal.size>1&&(rare||ply%stride==(if(game.white)0 else 1))&&sampled<(if(deep)70 else 24)&&losses.values.sumOf{it.size}<limit){
+                val scores=sf.candidates(board.fen,legal,if(deep)14000 else 5500,if(deep)6 else 4,timeLimitMs=if(deep)1400 else 800)
                 val best=scores.values.maxOrNull()
-                val played=scores[m]?:sf.evaluate(board.fen,3500,moveKey(m))
+                val played=scores[m]?:sf.evaluate(board.fen,if(deep)14000 else 5500,moveKey(m))
                 if(best!=null&&played!=null){
                     val loss=(best-played).coerceIn(0,3000)
                     losses.getOrPut(phase){mutableListOf()}.add(loss)
